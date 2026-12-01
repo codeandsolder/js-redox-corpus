@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT
+from deob_contract import ANALYSIS_CONTRACT, run_deob
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
@@ -20,7 +21,6 @@ DEFAULT_CANDIDATES = DEFAULT_CORPUS / "preclass/candidates"
 DEFAULT_DEOB = JS_REDOX_ROOT / ".cargo-target-nodebug/release/deobfuscate-safe"
 DEFAULT_STDIO = Path("/home/jan/projects/inference-redox/target/debug/inference-redox-stdio")
 REVIEW_CONTRACT = "js-zero-llm-review/v2"
-ANALYSIS_CONTRACT = "safe-deob+sus/v3"
 ALLOWED_CATEGORIES = frozenset({
     "hidden_string_decoder",
     "encoded_semantic_payload",
@@ -354,6 +354,7 @@ def main() -> None:
     parser.add_argument("--deobfuscate-safe", type=Path, default=DEFAULT_DEOB)
     parser.add_argument("--inference-stdio", type=Path, default=DEFAULT_STDIO)
     parser.add_argument("--env-file", type=Path, required=True)
+    parser.add_argument("--deob-timeout-seconds", type=float, default=180.0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--max-source-chars", type=int, default=80_000)
     parser.add_argument("--expected-output-tokens", type=int, default=4096)
@@ -383,17 +384,17 @@ def main() -> None:
             with tempfile.TemporaryDirectory(prefix="js-redox-llm-review-") as tmp:
                 out = Path(tmp) / f"{digest}.js"
                 report = Path(tmp) / "deob.json"
-                cp = subprocess.run(
-                    [str(args.deobfuscate_safe), str(path), str(out), "--report", str(report)],
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                if cp.returncode or not out.is_file():
+                try:
+                    proof, status, _, error = run_deob(
+                        args.deobfuscate_safe, path, out, report, args.deob_timeout_seconds,
+                    )
+                    if status != "ok":
+                        raise RuntimeError(error)
+                except (RuntimeError, ValueError, OSError) as exc:
                     counts["errors"] += 1
-                    print(json.dumps({"sha256": digest, "status": "deob_error", "error": (cp.stderr or cp.stdout)[-1000:]}), flush=True)
+                    print(json.dumps({"sha256": digest, "status": "deob_error", "error": str(exc)}), flush=True)
                     continue
-                transformed_sha = sha256(out)
+                transformed_sha = proof["output_sha256"]
                 existing = db.execute(
                     "SELECT 1 FROM body_llm_review WHERE sha256=? AND review_contract=? AND deterministic_pipeline_id=? AND transformed_sha256=? LIMIT 1",
                     (digest, REVIEW_CONTRACT, pipeline, transformed_sha),

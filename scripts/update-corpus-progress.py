@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
 """Run safe deobfuscation + semantic suspiciousness scan and persist per-body progress."""
 from __future__ import annotations
-import argparse, datetime as dt, hashlib, importlib.util, json, os, sqlite3, subprocess, tempfile
+import argparse, datetime as dt, importlib.util, json, os, sqlite3, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT, REPO_ROOT
+from deob_contract import ANALYSIS_CONTRACT, DEOB_REFUSAL_PREFIX, classify_deob_failure, run_deob, sha256_file
 ROOT=REPO_ROOT
 DEFAULT_CORPUS=CORPUS_ROOT; DEFAULT_DB=DEFAULT_CORPUS/'preclass/corpus.sqlite'; DEFAULT_CANDIDATES=DEFAULT_CORPUS/'preclass/candidates'
-DEFAULT_DEOB=JS_REDOX_ROOT/'.cargo-target-nodebug/release/deobfuscate-safe'; DEFAULT_SUS=JS_REDOX_ROOT/'.cargo-target-nodebug/release/sus-scan'; ANALYSIS_CONTRACT='safe-deob+sus/v5'; PREVIOUS_ANALYSIS_CONTRACT='safe-deob+sus/v4'; SUS_CONTRACT='js-sus-scan/v8'
+DEFAULT_DEOB=JS_REDOX_ROOT/'.cargo-target-nodebug/release/deobfuscate-safe'; DEFAULT_SUS=JS_REDOX_ROOT/'.cargo-target-nodebug/release/sus-scan'; PREVIOUS_ANALYSIS_CONTRACT='safe-deob+sus/v4'; SUS_CONTRACT='js-sus-scan/v8'
 POST_CANDIDATE_NAMES=('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero')
-DEOB_REFUSAL_PREFIX='Error: source rejected by safe deobfuscation: '
-def classify_deob_failure(message):
- if message.startswith('timeout after '): return ('timeout',None)
- if message.startswith(DEOB_REFUSAL_PREFIX):
-  reason=message[len(DEOB_REFUSAL_PREFIX):].strip()
-  return ('refused',reason or None)
- return ('error',None)
-def sha256_file(path):
- d=hashlib.sha256();
- with path.open('rb') as h:
-  for chunk in iter(lambda:h.read(1024*1024),b''): d.update(chunk)
- return d.hexdigest()
 def utc_now(): return dt.datetime.now(dt.UTC).isoformat(timespec='microseconds')
 def ensure_schema(db):
  db.executescript("""
@@ -153,15 +142,8 @@ def analyze_one(path,deob,sus,contract,pipeline,deob_timeout):
  input_sha=sha256_file(path)
  with tempfile.TemporaryDirectory(prefix='js-redox-progress-') as tmp:
   work=Path(tmp); output=work/f'{input_sha}.js'; report_path=work/'deob.json'
-  deob_error=None; deob_report=None; deob_status='ok'; deob_refusal_reason=None
-  try:
-   cp=subprocess.run([str(deob),str(path),str(output),'--report',str(report_path)],text=True,capture_output=True,timeout=deob_timeout)
-  except subprocess.TimeoutExpired:
-   cp=None; deob_error=f'timeout after {deob_timeout:g}s'; deob_status='timeout'; scan_path=path
-  if cp is not None:
-   if cp.returncode==0 and report_path.is_file() and output.is_file(): deob_report=json.loads(report_path.read_text()); scan_path=output
-   else:
-    deob_error=(cp.stderr or cp.stdout or f'exit {cp.returncode}').strip()[:4000]; deob_status,deob_refusal_reason=classify_deob_failure(deob_error); scan_path=path
+  deob_report,deob_status,deob_refusal_reason,deob_error=run_deob(deob,path,output,report_path,deob_timeout)
+  scan_path=output if deob_status=='ok' else path
   sp=subprocess.run([str(sus),'--json',str(scan_path)],text=True,capture_output=True)
   if sp.returncode!=0: raise RuntimeError(f'sus-scan failed for {path}: {(sp.stderr or sp.stdout).strip()}')
   sf=parse_sus(sp.stdout); transforms=dict((deob_report or {}).get('transforms') or {})
@@ -183,7 +165,7 @@ def main():
   if not b.is_file(): raise SystemExit(f'missing analyzer binary: {b}')
  paths=read_paths(args); pipe=pipeline_id(args.pipeline_id); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db,args.analysis_contract,pipe);
  if migrated: print(f'analysis migrated={migrated} {PREVIOUS_ANALYSIS_CONTRACT}->{args.analysis_contract}',flush=True)
- current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}; current=set(current_by_path.values()); requested=len(paths); existing=set() if args.force else {r[0] for r in db.execute('SELECT sha256 FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=?',(args.analysis_contract,pipe))}; paths=[p for p in paths if current_by_path.get(str(p)) not in existing]; skipped_existing=requested-len(paths); done=0; errors=[]
+ current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}; current=set(current_by_path.values()); requested=len(paths); existing=set() if args.force else {r[0] for r in db.execute("SELECT sha256 FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=? AND deob_status!='error'",(args.analysis_contract,pipe))}; paths=[p for p in paths if current_by_path.get(str(p)) not in existing]; skipped_existing=requested-len(paths); done=0; errors=[]
  with ThreadPoolExecutor(max_workers=args.jobs) as pool:
   futures={pool.submit(analyze_one,p,args.deobfuscate_safe,args.sus_scan,args.analysis_contract,pipe,args.deob_timeout_seconds):p for p in paths}
   for f in as_completed(futures):
