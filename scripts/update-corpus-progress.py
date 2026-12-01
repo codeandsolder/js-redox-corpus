@@ -60,19 +60,20 @@ def ensure_schema(db):
  CREATE VIEW body_analysis_latest AS SELECT * FROM (SELECT r.*,ROW_NUMBER() OVER(PARTITION BY sha256,analysis_contract ORDER BY observed_at DESC,pipeline_id DESC) AS _rank FROM body_analysis_run r) WHERE _rank=1;
  """)
 
-def migrate_previous_contract(db,contract,pipe):
- if contract!=ANALYSIS_CONTRACT:return 0
- # Only inherit rows outside the changed detector's input domain. Migration
- # is incremental for the bootstrap pipeline; subsequent engine revisions
- # must earn fresh results.
+INHERITED_PIPELINE_PREFIX = "inherited:"
+
+def migrate_previous_contract(db):
+ # Inherited evidence keeps its original engine/corpus pipeline and time.
+ # It must never masquerade as an execution of the current engine.
+ contract=ANALYSIS_CONTRACT
+ migration_id=f'{INHERITED_PIPELINE_PREFIX}{PREVIOUS_ANALYSIS_CONTRACT}->{contract}'
  state=db.execute(
   'SELECT previous_contract,pipeline_id,source_rows,source_max_observed_at FROM analysis_migration_state WHERE analysis_contract=?',
   (contract,),
  ).fetchone()
- if state is not None and (state[0]!=PREVIOUS_ANALYSIS_CONTRACT or state[1]!=pipe): return 0
  source_rows=db.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(PREVIOUS_ANALYSIS_CONTRACT,)).fetchone()[0]
  source_max=db.execute('SELECT MAX(observed_at) FROM body_analysis_run WHERE analysis_contract=?',(PREVIOUS_ANALYSIS_CONTRACT,)).fetchone()[0]
- if state is not None and state[2]==source_rows and state[3]==source_max: return 0
+ if state==(PREVIOUS_ANALYSIS_CONTRACT,migration_id,source_rows,source_max): return 0
  before=db.total_changes
  with db:
   db.execute(f"""
@@ -82,7 +83,7 @@ def migrate_previous_contract(db,contract,pipe):
    raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,
    actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,
    parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json,deob_status,deob_refusal_reason)
-  SELECT sha256,?, ?,observed_at,input_path,output_sha256,output_bytes,
+  SELECT sha256,?, ? || ':' || pipeline_id || ':' || observed_at,observed_at,input_path,output_sha256,output_bytes,
    deob_changed,deob_iterations,transform_total,transforms_json,deob_error,diagnostics,fatal_error,
    raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,
    actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,
@@ -101,10 +102,10 @@ def migrate_previous_contract(db,contract,pipe):
    AND {UNAFFECTED_SCANNER_ROW}
    AND EXISTS(SELECT 1 FROM current_body c WHERE c.sha256=previous.sha256)
    AND NOT EXISTS(
-    SELECT 1 FROM body_analysis_run dst
-    WHERE dst.sha256=previous.sha256 AND dst.analysis_contract=? AND dst.pipeline_id=?
+    SELECT 1 FROM body_representation_edge e
+    WHERE e.transport_sha256=previous.sha256 AND e.evidence LIKE 'exact:%'
    )
-  """,(contract,pipe,PREVIOUS_ANALYSIS_CONTRACT,contract,pipe))
+  """,(contract,migration_id,PREVIOUS_ANALYSIS_CONTRACT))
   db.execute("""
   INSERT INTO analysis_migration_state(analysis_contract,previous_contract,pipeline_id,source_rows,source_max_observed_at,updated_at)
   VALUES(?,?,?,?,?,?)
@@ -114,7 +115,7 @@ def migrate_previous_contract(db,contract,pipe):
    source_rows=excluded.source_rows,
    source_max_observed_at=excluded.source_max_observed_at,
    updated_at=excluded.updated_at
-  """,(contract,PREVIOUS_ANALYSIS_CONTRACT,pipe,source_rows,source_max,utc_now()))
+  """,(contract,PREVIOUS_ANALYSIS_CONTRACT,migration_id,source_rows,source_max,utc_now()))
  return db.total_changes-before-1
 def git_revision(repo):
  head=subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],text=True,capture_output=True,check=True).stdout.strip()
@@ -123,7 +124,9 @@ def git_revision(repo):
  return head
 
 def pipeline_id(explicit):
- if explicit:return explicit
+ if explicit:
+  if explicit.startswith(INHERITED_PIPELINE_PREFIX): raise SystemExit('pipeline ID uses reserved inherited-evidence prefix')
+  return explicit
  corpus=git_revision(REPO_ROOT)
  engine=git_revision(JS_REDOX_ROOT)
  return f'corpus:{corpus};js-redox:{engine}'
@@ -160,7 +163,7 @@ def main():
  if args.nice: os.nice(args.nice)
  for b in (args.deobfuscate_safe,args.sus_scan):
   if not b.is_file(): raise SystemExit(f'missing analyzer binary: {b}')
- paths=read_paths(args); pipe=pipeline_id(args.pipeline_id); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db,ANALYSIS_CONTRACT,pipe);
+ paths=read_paths(args); pipe=pipeline_id(args.pipeline_id); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db);
  if migrated: print(f'analysis migrated={migrated} {PREVIOUS_ANALYSIS_CONTRACT}->{ANALYSIS_CONTRACT}',flush=True)
  current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}; current=set(current_by_path.values()); requested=len(paths); existing=set() if args.force else {r[0] for r in db.execute("SELECT sha256 FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=? AND deob_status!='error'",(ANALYSIS_CONTRACT,pipe))}; paths=[p for p in paths if current_by_path.get(str(p)) not in existing]; skipped_existing=requested-len(paths); done=0; errors=[]
  with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -176,6 +179,7 @@ def main():
    except Exception as exc: errors.append({'path':str(p),'error':repr(exc)})
  counts={} if args.skip_candidate_refresh else refresh_candidate_lists(db,args.candidate_dir); query='SELECT COUNT(*),SUM(fatal_error=0 AND actionable_top_score=0 AND actionable_signal_count=0),SUM(fatal_error=0 AND actionable_top_score=0 AND actionable_signal_count>0),SUM(fatal_error=0 AND actionable_top_score>0),SUM(fatal_error!=0) FROM {} WHERE analysis_contract=?'; best=db.execute(query.format('body_analysis_best'),(ANALYSIS_CONTRACT,)).fetchone(); latest=db.execute(query.format('body_analysis_latest'),(ANALYSIS_CONTRACT,)).fetchone()
  deob_status_counts={row[0]:int(row[1]) for row in db.execute('SELECT deob_status,COUNT(*) FROM body_analysis_latest WHERE analysis_contract=? GROUP BY deob_status',(ANALYSIS_CONTRACT,))}
- report={'schema':'js-redox-corpus-progress/v1','analysis_contract':ANALYSIS_CONTRACT,'pipeline_id':pipe,'migrated_from_previous':migrated,'requested':requested,'scheduled':len(paths),'skipped_existing':skipped_existing,'recorded':done,'errors':errors,'best_known':{'total':int(best[0] or 0),'zero_signals':int(best[1] or 0),'weak_signals':int(best[2] or 0),'residual':int(best[3] or 0),'invalid':int(best[4] or 0)},'latest':{'total':int(latest[0] or 0),'zero_signals':int(latest[1] or 0),'weak_signals':int(latest[2] or 0),'residual':int(latest[3] or 0),'invalid':int(latest[4] or 0)},'deob_status':deob_status_counts,'candidates':{n:counts[n] for n in ('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan') if n in counts}}; print(json.dumps(report,indent=2)); db.close()
+ latest_inherited=db.execute('SELECT COUNT(*) FROM body_analysis_latest WHERE analysis_contract=? AND pipeline_id LIKE ?',(ANALYSIS_CONTRACT,INHERITED_PIPELINE_PREFIX+'%')).fetchone()[0]
+ report={'schema':'js-redox-corpus-progress/v1','analysis_contract':ANALYSIS_CONTRACT,'pipeline_id':pipe,'migrated_from_previous':migrated,'latest_inherited':latest_inherited,'latest_fresh':int(latest[0] or 0)-latest_inherited,'requested':requested,'scheduled':len(paths),'skipped_existing':skipped_existing,'recorded':done,'errors':errors,'best_known':{'total':int(best[0] or 0),'zero_signals':int(best[1] or 0),'weak_signals':int(best[2] or 0),'residual':int(best[3] or 0),'invalid':int(best[4] or 0)},'latest':{'total':int(latest[0] or 0),'zero_signals':int(latest[1] or 0),'weak_signals':int(latest[2] or 0),'residual':int(latest[3] or 0),'invalid':int(latest[4] or 0)},'deob_status':deob_status_counts,'candidates':{n:counts[n] for n in ('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan') if n in counts}}; print(json.dumps(report,indent=2)); db.close()
  if errors: raise SystemExit(1)
 if __name__=='__main__': main()

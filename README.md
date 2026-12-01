@@ -34,7 +34,7 @@ The initial tooling was extracted from `codeandsolder/js-redox` after these sour
 - `8f894c0` — browser-aware decoding and grading ledger
 - `315b3cb` — incremental grading/resume fixes
 
-Historical analysis rows retain their original contract identifiers. Current contracts are scanner v9 and post-deobfuscation v6; they distinguish lexical decoder evidence from spelling coincidences. Migration carries forward healthy rows without either raw indexed lookups or old direct-table decoder signals. All potentially affected rows are reanalyzed rather than silently relabeled. New default pipeline IDs include both this repository commit and the js-redox engine commit.
+Historical analysis rows retain their original contract identifiers. Current contracts are scanner v9 and post-deobfuscation v6; they distinguish lexical decoder evidence from spelling coincidences. Migration carries forward healthy rows without either raw indexed lookups or old direct-table decoder signals. All potentially affected rows are reanalyzed rather than silently relabeled. Inherited grades have an explicit inherited pipeline ID carrying the original source pipeline and observation time; the progress report separates inherited and freshly executed latest grades. New default pipeline IDs include both this repository commit and the js-redox engine commit.
 
 ## Candidate-set semantics
 

@@ -59,24 +59,40 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    for case_sha,case_path,kinds in cases:
     row=dict(base); row.update({'sha256':case_sha,'input_path':str(case_path),'actionable_signal_kinds_json':json.dumps(kinds,separators=(',',':')),'actionable_signal_count':sum(kinds.values()),'raw_signal_kinds_json':json.dumps(kinds,separators=(',',':')),'raw_signal_count':sum(kinds.values())})
     updater.write_row(dst,row)
-  migrated=updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')
+  migrated=updater.migrate_previous_contract(dst)
   assert migrated==1,migrated
   migrated_shas={r[0] for r in dst.execute('SELECT sha256 FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,))}
   assert migrated_shas=={sha},migrated_shas
+  inherited=dst.execute('SELECT pipeline_id,observed_at FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
+  assert inherited[0].startswith(updater.INHERITED_PIPELINE_PREFIX) and ':old-pipeline:' in inherited[0],inherited
+  assert inherited[1]==base['observed_at'],inherited
+  assert dst.execute("SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id='current-pipeline'",(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0
   rescan_dir=w/'contract-candidates'; counts=updater.refresh_candidate_lists(dst,rescan_dir)
   assert counts['contract-rescan']==2,counts
   assert set((rescan_dir/'contract-rescan.txt').read_text().splitlines())=={str(cap/invalid_body),str(cap/weak_body)}
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==0
+  assert updater.migrate_previous_contract(dst)==0
   # If a previously excluded v5 row is later replaced by a healthy unaffected
   # result, a subsequent migration invocation must pick it up exactly once.
   row=dict(base); row.update({'sha256':invalid_sha,'input_path':str(cap/invalid_body),'observed_at':'2026-01-02T00:00:00+00:00','actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0})
   with dst: updater.write_row(dst,row)
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==1
+  assert updater.migrate_previous_contract(dst)==1
   migrated_shas={r[0] for r in dst.execute('SELECT sha256 FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,))}
   assert migrated_shas=={sha,invalid_sha},migrated_shas
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==0
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'future-pipeline')==0
+  assert updater.migrate_previous_contract(dst)==0
+  assert updater.migrate_previous_contract(dst)==0
   assert dst.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=?',(updater.ANALYSIS_CONTRACT,'future-pipeline')).fetchone()[0]==0
+  # Fresh evidence has its own identity, and wins the latest view even after migration.
+  fresh=dict(base); fresh.update({'sha256':sha,'input_path':str(cap/body),'analysis_contract':updater.ANALYSIS_CONTRACT,'pipeline_id':'current-pipeline','observed_at':'2026-02-01T00:00:00+00:00','actionable_signal_kinds_json':'{}'})
+  with dst: updater.write_row(dst,fresh)
+  assert updater.migrate_previous_contract(dst)==0
+  assert dst.execute('SELECT pipeline_id FROM body_analysis_latest WHERE sha256=? AND analysis_contract=?',(sha,updater.ANALYSIS_CONTRACT)).fetchone()==('current-pipeline',)
+  assert dst.execute('SELECT COUNT(*) FROM body_analysis_run WHERE sha256=? AND analysis_contract=?',(sha,updater.ANALYSIS_CONTRACT)).fetchone()[0]==2
+  try:
+   updater.pipeline_id('inherited:forged')
+  except SystemExit:
+   pass
+  else:
+   raise AssertionError('reserved inheritance prefix accepted as a fresh pipeline')
   dst.close()
   for label,overrides in [
    ('deob-timeout',{'deob_error':'timeout after 60s','deob_status':'timeout'}),
@@ -86,7 +102,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    bad_db=w/f'migration-{label}.sqlite'; src=sqlite3.connect(db); bad=sqlite3.connect(bad_db); src.backup(bad); src.close(); updater.ensure_schema(bad)
    row=dict(base); row.update({'sha256':sha,'input_path':str(cap/body),'actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0}); row.update(overrides)
    with bad: updater.write_row(bad,row)
-   assert updater.migrate_previous_contract(bad,updater.ANALYSIS_CONTRACT,'current-pipeline')==0,label
+   assert updater.migrate_previous_contract(bad)==0,label
    assert bad.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0,label
    bad.close()
   assert updater.classify_deob_failure('timeout after 60s')==('timeout',None)
@@ -95,7 +111,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   refusal_db=w/'migration-refusal.sqlite'; src=sqlite3.connect(db); refusal=sqlite3.connect(refusal_db); src.backup(refusal); src.close(); updater.ensure_schema(refusal)
   row=dict(base); row.update({'sha256':sha,'input_path':str(cap/body),'deob_error':'Error: source rejected by safe deobfuscation: dynamic-with-scope','deob_status':'refused','deob_refusal_reason':'dynamic-with-scope','actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0})
   with refusal: updater.write_row(refusal,row)
-  assert updater.migrate_previous_contract(refusal,updater.ANALYSIS_CONTRACT,'current-pipeline')==1
+  assert updater.migrate_previous_contract(refusal)==1
   migrated=refusal.execute('SELECT deob_status,deob_refusal_reason FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
   assert migrated==('refused','dynamic-with-scope'),migrated
   refusal.close()
@@ -116,7 +132,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    with sqlite3.connect(db) as con:
     assert con.execute('SELECT COUNT(*) FROM body_analysis_run WHERE pipeline_id=?',(f'broken-{label}',)).fetchone()[0]==0
   cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
-  report=json.loads(cp.stdout); assert report['recorded']==1,report; assert report['scheduled']==1,report; assert report['deob_status'].get('ok')==1,report; assert report['skipped_existing']==0,report; assert report['best_known']['residual']==1,report
+  report=json.loads(cp.stdout); assert report['recorded']==1,report; assert report['latest_inherited']==0 and report['latest_fresh']==1,report; assert report['scheduled']==1,report; assert report['deob_status'].get('ok')==1,report; assert report['skipped_existing']==0,report; assert report['best_known']['residual']==1,report
   cp2=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
   report2=json.loads(cp2.stdout); assert report2['requested']==1,report2; assert report2['scheduled']==0,report2; assert report2['skipped_existing']==1,report2; assert report2['recorded']==0,report2
   invalid_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(invalid_paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
