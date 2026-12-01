@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run safe deobfuscation + semantic suspiciousness scan and persist per-body progress."""
 from __future__ import annotations
-import argparse, datetime as dt, importlib.util, json, os, sqlite3, subprocess, tempfile
+import argparse, datetime as dt, importlib.util, json, os, shutil, sqlite3, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT, REPO_ROOT
@@ -146,16 +146,71 @@ def parse_sus(stdout):
  files=payload.get('files') or []
  if len(files)!=1: raise RuntimeError(f'expected one sus-scan file report, got {len(files)}')
  return files[0]
+def scan_fields(sus,scan_path):
+ sp=subprocess.run([str(sus),'--json',str(scan_path)],text=True,capture_output=True)
+ if sp.returncode!=0: raise RuntimeError(f'sus-scan failed for {scan_path}: {(sp.stderr or sp.stdout).strip()}')
+ sf=parse_sus(sp.stdout)
+ if Path(sf['input'])!=scan_path: raise RuntimeError(f'sus-scan returned a different input: {sf["input"]}')
+ return {'diagnostics':int(sf.get('diagnostics') or 0),'parser_fatal_error':int(bool(sf.get('parser_fatal_error'))),'fatal_error':int(bool(sf.get('fatal_error'))),'analysis_complete':int(sf.get('analysis_complete',True) is not False),'parse_recovery':sf.get('parse_recovery'),'opaque_parse_spans_json':json.dumps(sf.get('opaque_parse_spans') or [],sort_keys=True,separators=(',',':')),'raw_signal_count':int(sf.get('signal_count') or 0),'raw_cluster_count':len(sf.get('clusters') or []),'raw_top_score':int(sf.get('top_score') or 0),'raw_signal_kinds_json':json.dumps(sf.get('signal_kinds') or {},sort_keys=True,separators=(',',':')),'actionable_signal_count':int(sf.get('actionable_signal_count') or 0),'actionable_cluster_count':len(sf.get('actionable_clusters') or []),'actionable_top_score':int(sf.get('actionable_top_score') or 0),'actionable_signal_kinds_json':json.dumps(sf.get('actionable_signal_kinds') or {},sort_keys=True,separators=(',',':'))}
 def analyze_one(path,deob,sus,contract,pipeline,deob_timeout,max_iterations):
  input_sha=sha256_file(path)
  with tempfile.TemporaryDirectory(prefix='js-redox-progress-') as tmp:
   work=Path(tmp); output=work/f'{input_sha}.js'; report_path=work/'deob.json'
   deob_report,deob_status,deob_refusal_reason,deob_error=run_deob(deob,path,output,report_path,deob_timeout,max_iterations)
   scan_path=output if deob_status=='ok' else path
-  sp=subprocess.run([str(sus),'--json',str(scan_path)],text=True,capture_output=True)
-  if sp.returncode!=0: raise RuntimeError(f'sus-scan failed for {path}: {(sp.stderr or sp.stdout).strip()}')
-  sf=parse_sus(sp.stdout); transforms=dict((deob_report or {}).get('transforms') or {})
-  return {'sha256':input_sha,'analysis_contract':contract,'pipeline_id':pipeline,'observed_at':utc_now(),'input_path':str(path),'output_sha256':(deob_report or {}).get('output_sha256') or input_sha,'output_bytes':scan_path.stat().st_size,'deob_changed':int(bool((deob_report or {}).get('changed'))),'deob_iterations':(deob_report or {}).get('iterations'),'transform_total':sum(int(v) for v in transforms.values()),'transforms_json':json.dumps(transforms,sort_keys=True,separators=(',',':')),'deob_error':deob_error,'deob_status':deob_status,'deob_refusal_reason':deob_refusal_reason,'deob_analysis_complete':int(deob_report['analysis_complete']) if deob_report is not None else None,'deob_iteration_limit':max_iterations,'diagnostics':int(sf.get('diagnostics') or 0),'parser_fatal_error':int(bool(sf.get('parser_fatal_error'))),'fatal_error':int(bool(sf.get('fatal_error'))),'analysis_complete':int(sf.get('analysis_complete',True) is not False),'parse_recovery':sf.get('parse_recovery'),'opaque_parse_spans_json':json.dumps(sf.get('opaque_parse_spans') or [],sort_keys=True,separators=(',',':')),'raw_signal_count':int(sf.get('signal_count') or 0),'raw_cluster_count':len(sf.get('clusters') or []),'raw_top_score':int(sf.get('top_score') or 0),'raw_signal_kinds_json':json.dumps(sf.get('signal_kinds') or {},sort_keys=True,separators=(',',':')),'actionable_signal_count':int(sf.get('actionable_signal_count') or 0),'actionable_cluster_count':len(sf.get('actionable_clusters') or []),'actionable_top_score':int(sf.get('actionable_top_score') or 0),'actionable_signal_kinds_json':json.dumps(sf.get('actionable_signal_kinds') or {},sort_keys=True,separators=(',',':'))}
+  transforms=dict((deob_report or {}).get('transforms') or {})
+  return {'sha256':input_sha,'analysis_contract':contract,'pipeline_id':pipeline,'observed_at':utc_now(),'input_path':str(path),'output_sha256':(deob_report or {}).get('output_sha256') or input_sha,'output_bytes':scan_path.stat().st_size,'deob_changed':int(bool((deob_report or {}).get('changed'))),'deob_iterations':(deob_report or {}).get('iterations'),'transform_total':sum(int(v) for v in transforms.values()),'transforms_json':json.dumps(transforms,sort_keys=True,separators=(',',':')),'deob_error':deob_error,'deob_status':deob_status,'deob_refusal_reason':deob_refusal_reason,'deob_analysis_complete':int(deob_report['analysis_complete']) if deob_report is not None else None,'deob_iteration_limit':max_iterations,**scan_fields(sus,scan_path)}
+def regrade_one(previous, retained_path, sus, scanner_sha):
+ """Scan exact retained output bytes, retaining rather than rerunning deob evidence."""
+ expected=previous['output_sha256']
+ if previous['deob_status']=='refused' and expected!=previous['sha256']:
+  raise RuntimeError('refused deobfuscation cannot have a distinct output hash')
+ # The original successful pipeline scans a temporary .js; refusals scan
+ # the input path. Preserve the same extension-based parser mode.
+ suffix='.js' if previous['deob_status']=='ok' else Path(previous['input_path']).suffix
+ with tempfile.TemporaryDirectory(prefix='js-redox-rescan-') as tmp:
+  scan_path=Path(tmp)/('output'+suffix)
+  shutil.copyfile(retained_path,scan_path)
+  if sha256_file(scan_path)!=expected:
+   raise RuntimeError(f'retained output hash mismatch: {retained_path}')
+  if previous['output_bytes'] is not None and scan_path.stat().st_size!=previous['output_bytes']:
+   raise RuntimeError(f'retained output length mismatch: {retained_path}')
+  fields=scan_fields(sus,scan_path)
+ provenance=json.dumps([previous['analysis_contract'],previous['pipeline_id'],previous['observed_at'],scanner_sha],separators=(',',':'))
+ return {**previous,**fields,'analysis_contract':ANALYSIS_CONTRACT,'pipeline_id':f'{INHERITED_PIPELINE_PREFIX}rescan:{provenance}','observed_at':utc_now()}
+
+def retained_regrade_jobs(db,paths,current_by_path):
+ """Only missing current-contract grades can inherit a prior deob result."""
+ by_hash={digest:path for path,digest in current_by_path.items()}
+ seen=set(); jobs=[]; skipped={'existing':0,'unavailable':0,'duplicate':0}
+ for path in paths:
+  digest=current_by_path.get(str(path))
+  if digest is None:
+   skipped['unavailable']+=1
+   continue
+  if digest in seen:
+   skipped['duplicate']+=1
+   continue
+  seen.add(digest)
+  if db.execute('SELECT 1 FROM body_analysis_run WHERE sha256=? AND analysis_contract=? LIMIT 1',(digest,ANALYSIS_CONTRACT)).fetchone():
+   skipped['existing']+=1
+   continue
+  cursor=db.execute("""
+   SELECT * FROM body_analysis_run WHERE sha256=? AND analysis_contract=?
+   ORDER BY observed_at DESC,pipeline_id DESC LIMIT 1
+  """,(digest,PREVIOUS_ANALYSIS_CONTRACT))
+  record=cursor.fetchone()
+  if record is None:
+   skipped['unavailable']+=1
+   continue
+  previous=dict(zip((column[0] for column in cursor.description),record))
+  retained=by_hash.get(previous['output_sha256'])
+  if previous['deob_status'] not in ('ok','refused') or retained is None or not Path(retained).is_file():
+   skipped['unavailable']+=1
+   continue
+  jobs.append((path,previous,Path(retained)))
+ return jobs,skipped
+
 def write_row(db,row):
  keys=('sha256','analysis_contract','pipeline_id','observed_at','input_path','output_sha256','output_bytes','deob_changed','deob_iterations','transform_total','transforms_json','deob_error','diagnostics','fatal_error','raw_signal_count','raw_cluster_count','raw_top_score','raw_signal_kinds_json','actionable_signal_count','actionable_cluster_count','actionable_top_score','actionable_signal_kinds_json','parser_fatal_error','analysis_complete','parse_recovery','opaque_parse_spans_json','deob_status','deob_refusal_reason','deob_analysis_complete','deob_iteration_limit')
  columns=','.join(keys); placeholders=','.join('?' for _ in keys)
@@ -165,31 +220,48 @@ def write_row(db,row):
 def refresh_candidate_lists(db,directory):
  spec=importlib.util.spec_from_file_location('catalog_builder',ROOT/'scripts/build-corpus-catalog.py'); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module.emit_candidates(db,directory,POST_CANDIDATE_NAMES,progress_contract=ANALYSIS_CONTRACT)
 def main():
- ap=argparse.ArgumentParser(); ap.add_argument('--database',type=Path,default=DEFAULT_DB); ap.add_argument('--candidate-dir',type=Path,default=DEFAULT_CANDIDATES); src=ap.add_mutually_exclusive_group(); src.add_argument('--candidate',default='quick-focus'); src.add_argument('--paths-file',type=Path); ap.add_argument('--deobfuscate-safe',type=Path,default=DEFAULT_DEOB); ap.add_argument('--sus-scan',type=Path,default=DEFAULT_SUS); ap.add_argument('--pipeline-id'); ap.add_argument('--force',action='store_true'); ap.add_argument('--skip-candidate-refresh',action='store_true'); ap.add_argument('--jobs',type=int,default=1); ap.add_argument('--deob-timeout-seconds',type=float,default=60.0); ap.add_argument('--limit',type=int,default=0); ap.add_argument('--max-iterations',type=int,default=DEFAULT_MAX_ITERATIONS); ap.add_argument('--nice',type=int,default=10); args=ap.parse_args()
+ ap=argparse.ArgumentParser(); ap.add_argument('--database',type=Path,default=DEFAULT_DB); ap.add_argument('--candidate-dir',type=Path,default=DEFAULT_CANDIDATES); src=ap.add_mutually_exclusive_group(); src.add_argument('--candidate',default='quick-focus'); src.add_argument('--paths-file',type=Path); ap.add_argument('--deobfuscate-safe',type=Path,default=DEFAULT_DEOB); ap.add_argument('--sus-scan',type=Path,default=DEFAULT_SUS); ap.add_argument('--pipeline-id'); ap.add_argument('--scan-retained-outputs',action='store_true',help='Regrade exact retained previous-contract outputs without rerunning deobfuscation'); ap.add_argument('--force',action='store_true'); ap.add_argument('--skip-candidate-refresh',action='store_true'); ap.add_argument('--jobs',type=int,default=1); ap.add_argument('--deob-timeout-seconds',type=float,default=60.0); ap.add_argument('--limit',type=int,default=0); ap.add_argument('--max-iterations',type=int,default=DEFAULT_MAX_ITERATIONS); ap.add_argument('--nice',type=int,default=10); args=ap.parse_args()
  if args.max_iterations<1: raise SystemExit('--max-iterations must be >= 1')
  if args.jobs<1: raise SystemExit('--jobs must be >= 1')
  if args.deob_timeout_seconds<=0: raise SystemExit('--deob-timeout-seconds must be > 0')
  if args.nice: os.nice(args.nice)
- for b in (args.deobfuscate_safe,args.sus_scan):
+ if args.scan_retained_outputs and (args.force or args.pipeline_id): raise SystemExit('--scan-retained-outputs derives its own provenance and cannot be forced or assigned a pipeline ID')
+ for b in ((args.sus_scan,) if args.scan_retained_outputs else (args.deobfuscate_safe,args.sus_scan)):
   if not b.is_file(): raise SystemExit(f'missing analyzer binary: {b}')
- paths=read_paths(args); pipe=pipeline_id(args.pipeline_id,args.max_iterations,args.deob_timeout_seconds); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db);
+ paths=read_paths(args); scanner_sha=sha256_file(args.sus_scan) if args.scan_retained_outputs else None; pipe=f'{INHERITED_PIPELINE_PREFIX}rescan:{scanner_sha}' if scanner_sha else pipeline_id(args.pipeline_id,args.max_iterations,args.deob_timeout_seconds); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db);
  if migrated: print(f'analysis migrated={migrated} {PREVIOUS_ANALYSIS_CONTRACT}->{ANALYSIS_CONTRACT}',flush=True)
- current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}; current=set(current_by_path.values()); requested=len(paths); existing=set() if args.force else {r[0] for r in db.execute("SELECT sha256 FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=? AND deob_status!='error' AND deob_iteration_limit=?",(ANALYSIS_CONTRACT,pipe,args.max_iterations))}; paths=[p for p in paths if current_by_path.get(str(p)) not in existing]; skipped_existing=requested-len(paths); done=0; errors=[]
+ current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}
+ current=set(current_by_path.values()); requested=len(paths); done=0; errors=[]; skipped_unavailable=0; skipped_duplicate=0
  with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-  futures={pool.submit(analyze_one,p,args.deobfuscate_safe,args.sus_scan,ANALYSIS_CONTRACT,pipe,args.deob_timeout_seconds,args.max_iterations):p for p in paths}
+  if args.scan_retained_outputs:
+   jobs,skipped=retained_regrade_jobs(db,paths,current_by_path)
+   skipped_unavailable=skipped['unavailable']; skipped_duplicate=skipped['duplicate']
+   futures={pool.submit(regrade_one,previous,retained,args.sus_scan,scanner_sha):p for p,previous,retained in jobs}
+  else:
+   existing=set() if args.force else {r[0] for r in db.execute("SELECT sha256 FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=? AND deob_status!='error' AND deob_iteration_limit=?",(ANALYSIS_CONTRACT,pipe,args.max_iterations))}
+   paths=[p for p in paths if current_by_path.get(str(p)) not in existing]
+   futures={pool.submit(analyze_one,p,args.deobfuscate_safe,args.sus_scan,ANALYSIS_CONTRACT,pipe,args.deob_timeout_seconds,args.max_iterations):p for p in paths}
+  scheduled=len(futures); skipped_existing=requested-scheduled-skipped_unavailable-skipped_duplicate
   for f in as_completed(futures):
    p=futures[f]
    try:
     row=f.result()
     if row['sha256'] not in current: raise RuntimeError(f"input hash is not in current corpus: {row['sha256']}")
-    with db: write_row(db,row)
+    with db:
+     if args.scan_retained_outputs:
+      # Serialize the absence check with the insert: never replace fresh
+      # evidence which appeared while the scanner ran.
+      db.execute('BEGIN IMMEDIATE')
+      if db.execute('SELECT 1 FROM body_analysis_run WHERE sha256=? AND analysis_contract=? LIMIT 1',(row['sha256'],ANALYSIS_CONTRACT)).fetchone(): continue
+     write_row(db,row)
     done+=1
-    if done%25==0: print(f'progress {done}/{len(paths)}',flush=True)
+    if done%25==0: print(f'progress {done}/{scheduled}',flush=True)
    except Exception as exc: errors.append({'path':str(p),'error':repr(exc)})
  counts={} if args.skip_candidate_refresh else refresh_candidate_lists(db,args.candidate_dir); query='SELECT COUNT(*),SUM(fatal_error=0 AND actionable_top_score=0 AND actionable_signal_count=0),SUM(fatal_error=0 AND actionable_top_score=0 AND actionable_signal_count>0),SUM(fatal_error=0 AND actionable_top_score>0),SUM(fatal_error!=0) FROM {} WHERE analysis_contract=?'; best=db.execute(query.format('body_analysis_best'),(ANALYSIS_CONTRACT,)).fetchone(); latest=db.execute(query.format('body_analysis_latest'),(ANALYSIS_CONTRACT,)).fetchone()
  deob_status_counts={row[0]:int(row[1]) for row in db.execute('SELECT deob_status,COUNT(*) FROM body_analysis_latest WHERE analysis_contract=? GROUP BY deob_status',(ANALYSIS_CONTRACT,))}
  latest_inherited=db.execute('SELECT COUNT(*) FROM body_analysis_latest WHERE analysis_contract=? AND pipeline_id LIKE ?',(ANALYSIS_CONTRACT,INHERITED_PIPELINE_PREFIX+'%')).fetchone()[0]
+ latest_rescanned=db.execute('SELECT COUNT(*) FROM body_analysis_latest WHERE analysis_contract=? AND pipeline_id LIKE ?',(ANALYSIS_CONTRACT,INHERITED_PIPELINE_PREFIX+'rescan:%')).fetchone()[0]
  completeness=db.execute('SELECT COUNT(CASE WHEN deob_analysis_complete=1 THEN 1 END),COUNT(CASE WHEN deob_analysis_complete=0 THEN 1 END),COUNT(CASE WHEN deob_analysis_complete IS NULL THEN 1 END) FROM body_analysis_latest WHERE analysis_contract=?',(ANALYSIS_CONTRACT,)).fetchone()
- report={'schema':'js-redox-corpus-progress/v1','analysis_contract':ANALYSIS_CONTRACT,'pipeline_id':pipe,'migrated_from_previous':migrated,'latest_inherited':latest_inherited,'latest_fresh':int(latest[0] or 0)-latest_inherited,'max_iterations':args.max_iterations,'deob_analysis_complete':dict(zip(('complete','incomplete','unknown_or_not_run'),completeness)),'requested':requested,'scheduled':len(paths),'skipped_existing':skipped_existing,'recorded':done,'errors':errors,'best_known':{'total':int(best[0] or 0),'zero_signals':int(best[1] or 0),'weak_signals':int(best[2] or 0),'residual':int(best[3] or 0),'invalid':int(best[4] or 0)},'latest':{'total':int(latest[0] or 0),'zero_signals':int(latest[1] or 0),'weak_signals':int(latest[2] or 0),'residual':int(latest[3] or 0),'invalid':int(latest[4] or 0)},'deob_status':deob_status_counts,'candidates':{n:counts[n] for n in ('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan','deob-unfinished') if n in counts}}; print(json.dumps(report,indent=2)); db.close()
+ report={'schema':'js-redox-corpus-progress/v1','analysis_contract':ANALYSIS_CONTRACT,'pipeline_id':pipe,'migrated_from_previous':migrated,'latest_inherited':latest_inherited,'latest_rescanned':latest_rescanned,'latest_fresh':int(latest[0] or 0)-latest_inherited,'max_iterations':args.max_iterations,'deob_analysis_complete':dict(zip(('complete','incomplete','unknown_or_not_run'),completeness)),'requested':requested,'scheduled':scheduled,'skipped_existing':skipped_existing,'skipped_unavailable':skipped_unavailable,'skipped_duplicate':skipped_duplicate,'scan_retained_outputs':args.scan_retained_outputs,'recorded':done,'errors':errors,'best_known':{'total':int(best[0] or 0),'zero_signals':int(best[1] or 0),'weak_signals':int(best[2] or 0),'residual':int(best[3] or 0),'invalid':int(best[4] or 0)},'latest':{'total':int(latest[0] or 0),'zero_signals':int(latest[1] or 0),'weak_signals':int(latest[2] or 0),'residual':int(latest[3] or 0),'invalid':int(latest[4] or 0)},'deob_status':deob_status_counts,'candidates':{n:counts[n] for n in ('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan','deob-unfinished') if n in counts}}; print(json.dumps(report,indent=2)); db.close()
  if errors: raise SystemExit(1)
 if __name__=='__main__': main()

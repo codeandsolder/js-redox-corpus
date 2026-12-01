@@ -51,3 +51,8 @@ Fatal parser inputs are tracked separately from analyzable residual work:
 - `quick-focus.txt` — clustered residual work worth improving next; weak-only and known-invalid bodies are intentionally excluded.
 
 `semantic-untested.txt` should therefore be empty after a complete semantic pass over the canonical corpus. A non-empty file means genuinely missing semantic work, not an alternate transport representation.
+
+
+### Regrade retained outputs without repeating deobfuscation
+
+Use `uv run --no-project python scripts/update-corpus-progress.py --candidate contract-rescan --scan-retained-outputs` with the current scanner to fill missing current-contract grades from exact retained output bytes. Successful prior deobfuscation is rescanned as `.js`; a prior refusal uses the original input's extension. Output digest and size are checked against the prior record. A distinct inherited-rescan pipeline records the previous contract, pipeline, observation time, and scanner binary SHA-256; it never counts as fresh deobfuscation. Existing current grades are not replaced, and unavailable or mismatched outputs are not substituted with original input bytes.

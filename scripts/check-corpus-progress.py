@@ -124,6 +124,36 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    assert updater.migrate_previous_contract(bad)==0,label
    assert bad.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0,label
    bad.close()
+  # Scanner-only migration must use the exact retained output, not the input.
+  rescan_db=w/'retained-rescan.sqlite'; src=sqlite3.connect(db); dst=sqlite3.connect(rescan_db); src.backup(dst); src.close(); updater.ensure_schema(dst)
+  old_kinds=json.dumps({'selector_dispatcher':1})
+  old=dict(base); old.update({'sha256':sha,'input_path':str(cap/body),'output_sha256':weak_sha,'output_bytes':len(weak),'deob_changed':1,'deob_analysis_complete':1,'deob_iteration_limit':64,'raw_signal_kinds_json':old_kinds,'actionable_signal_kinds_json':old_kinds})
+  missing={**old,'sha256':weak_sha,'input_path':str(cap/weak_body),'output_sha256':'f'*64}
+  with dst:
+   updater.write_row(dst,old); updater.write_row(dst,missing)
+  dst.close()
+  retained_paths=w/'retained-paths.txt'; retained_paths.write_text(str(cap/body)+'\n'+str(cap/weak_body)+'\n')
+  command=[sys.executable,str(UPDATER),'--database',str(rescan_db),'--candidate-dir',str(cand),'--paths-file',str(retained_paths),'--sus-scan',str(sus_v10),'--deobfuscate-safe',str(w/'missing-deob'),'--scan-retained-outputs','--skip-candidate-refresh','--nice','0']
+  cp=subprocess.run(command,check=True,text=True,capture_output=True)
+  report=json.loads(cp.stdout[cp.stdout.index('{'):]); assert report['recorded']==1 and report['skipped_unavailable']==1,report
+  assert report['latest_inherited']==1 and report['latest_rescanned']==1 and report['latest_fresh']==0,report
+  dst=sqlite3.connect(rescan_db)
+  inherited=dst.execute('SELECT pipeline_id,output_sha256,transform_total,actionable_signal_kinds_json,deob_analysis_complete,deob_iteration_limit FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
+  assert json.loads(inherited[0].removeprefix('inherited:rescan:'))==[old['analysis_contract'],old['pipeline_id'],old['observed_at'],updater.sha256_file(sus_v10)],inherited
+  assert inherited[1:]==(weak_sha,old['transform_total'],'{"base64_call_arg":1}',1,64),inherited
+  assert dst.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(updater.PREVIOUS_ANALYSIS_CONTRACT,)).fetchone()==(2,)
+  dst.close()
+  cp=subprocess.run(command,check=True,text=True,capture_output=True)
+  report=json.loads(cp.stdout[cp.stdout.index('{'):]); assert report['recorded']==0 and report['skipped_existing']==1 and report['skipped_unavailable']==1,report
+  # The exact copy, parser extension, and provenance are independently checked.
+  mode_scan=w/'mode-scan'; mode_scan.write_text(sus_v10.read_text().replace("path=sys.argv[-1];","path=sys.argv[-1]; assert path.endswith('.js');")); mode_scan.chmod(0o755)
+  assert updater.regrade_one({**old,'input_path':'original.cjs'},cap/weak_body,mode_scan,updater.sha256_file(mode_scan))['output_sha256']==weak_sha
+  try:
+   updater.regrade_one(old,cap/body,mode_scan,updater.sha256_file(mode_scan))
+  except RuntimeError as exc:
+   assert 'hash mismatch' in str(exc),exc
+  else:
+   raise AssertionError('mismatched retained output accepted')
   assert updater.classify_deob_failure('timeout after 60s')==('timeout',None)
   assert updater.classify_deob_failure('Error: source rejected by safe deobfuscation: dynamic-with-scope')==('refused','dynamic-with-scope')
   assert updater.classify_deob_failure('other failure')==('error',None)
