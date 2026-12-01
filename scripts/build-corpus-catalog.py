@@ -35,8 +35,9 @@ def whatwg_windows_1252(raw: bytes) -> bytes:
     """Decode bytes using the WHATWG Windows-1252 index and emit UTF-8."""
     return raw.decode("latin1").translate(WINDOWS_1252_C1).encode("utf-8")
 
-PROGRESS_CONTRACT = "safe-deob+sus/v5"
-SEMANTIC_CONTRACT = "js-sus-scan/v8"
+from analysis_contract import (
+    ANALYSIS_CONTRACT as PROGRESS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT, SEMANTIC_CONTRACT,
+)
 
 TRIVIAL_ANONYMOUS = {
     "", "[]", "{}", "({})", "null", "undefined", "true", "false", "0", "1",
@@ -163,6 +164,17 @@ CANDIDATE_QUERIES = {
         )
         ORDER BY c.cohort_count ASC, c.domain_count ASC, c.bytes DESC, c.sha256
     """,
+    "contract-rescan": f"""
+        SELECT c.representative_path FROM current_body c
+        WHERE EXISTS (SELECT 1 FROM body_analysis_run old WHERE old.sha256=c.sha256 AND old.analysis_contract='{PREVIOUS_ANALYSIS_CONTRACT}')
+          AND NOT EXISTS (SELECT 1 FROM body_analysis_latest l WHERE l.sha256=c.sha256 AND l.analysis_contract='{PROGRESS_CONTRACT}')
+        ORDER BY c.bytes ASC, c.sha256
+    """,
+    "deob-unfinished": f"""
+        SELECT c.representative_path FROM current_body c JOIN body_analysis_latest l USING (sha256)
+        WHERE l.analysis_contract='{PROGRESS_CONTRACT}' AND l.deob_analysis_complete=0
+        ORDER BY l.actionable_top_score DESC, c.bytes ASC, c.sha256
+    """,
     "known-invalid": f"""
         SELECT c.representative_path FROM current_body c JOIN body_analysis_best b USING (sha256)
         WHERE b.analysis_contract = '{PROGRESS_CONTRACT}' AND b.fatal_error != 0
@@ -255,6 +267,7 @@ CANDIDATE_QUERIES = {
     "llm-review-zero": f"""
         SELECT c.representative_path FROM current_body c JOIN body_analysis_latest l USING (sha256)
         WHERE l.analysis_contract='{PROGRESS_CONTRACT}' AND l.fatal_error=0 AND l.actionable_top_score=0 AND l.actionable_signal_count=0
+          AND l.analysis_complete=1 AND l.deob_analysis_complete=1
         ORDER BY c.cohort_count ASC, c.domain_count ASC, c.capture_count ASC, c.bytes DESC, c.sha256
     """,
     "decode-anomaly": f"""
@@ -760,6 +773,8 @@ def open_database(path: Path) -> sqlite3.Connection:
             db.execute(f"ALTER TABLE body_semantic_scan ADD COLUMN {name} {declaration}")
     analysis_columns = {row[1] for row in db.execute("PRAGMA table_info(body_analysis_run)")}
     analysis_additions = {
+        "deob_analysis_complete": "INTEGER CHECK(deob_analysis_complete IN (0,1))",
+        "deob_iteration_limit": "INTEGER",
         "parser_fatal_error": "INTEGER NOT NULL DEFAULT 0",
         "analysis_complete": "INTEGER NOT NULL DEFAULT 1",
         "parse_recovery": "TEXT",
@@ -807,7 +822,7 @@ def emit_candidates(
             "DROP TABLE IF EXISTS temp._candidate_analysis_best;",
             "DROP TABLE IF EXISTS temp._candidate_analysis_latest;",
             f"CREATE TEMP TABLE _candidate_analysis_best AS SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count FROM (SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count, ROW_NUMBER() OVER (PARTITION BY sha256 ORDER BY fatal_error ASC, actionable_top_score ASC, actionable_signal_count ASC, actionable_cluster_count ASC, diagnostics ASC, transform_total DESC, observed_at DESC, pipeline_id DESC) AS _rank FROM body_analysis_run WHERE analysis_contract='{progress_contract}') WHERE _rank=1;",
-            f"CREATE TEMP TABLE _candidate_analysis_latest AS SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count FROM (SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count, ROW_NUMBER() OVER (PARTITION BY sha256 ORDER BY observed_at DESC, pipeline_id DESC) AS _rank FROM body_analysis_run WHERE analysis_contract='{progress_contract}') WHERE _rank=1;",
+            f"CREATE TEMP TABLE _candidate_analysis_latest AS SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count, analysis_complete, deob_analysis_complete FROM (SELECT sha256, analysis_contract, fatal_error, actionable_top_score, actionable_signal_count, analysis_complete, deob_analysis_complete, ROW_NUMBER() OVER (PARTITION BY sha256 ORDER BY observed_at DESC, pipeline_id DESC) AS _rank FROM body_analysis_run WHERE analysis_contract='{progress_contract}') WHERE _rank=1;",
             "CREATE INDEX _candidate_best_sha_contract ON _candidate_analysis_best(sha256, analysis_contract);",
             "CREATE INDEX _candidate_latest_sha_contract ON _candidate_analysis_latest(sha256, analysis_contract);",
         ]))

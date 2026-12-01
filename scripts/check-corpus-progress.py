@@ -19,63 +19,81 @@ def main():
   deob=w/'deob'; deob.write_text("""#!/usr/bin/env python3
 import hashlib,json,shutil,sys
 from pathlib import Path
-assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'transforms':{'constant_fold':3}}))
+assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'analysis_complete':True,'transforms':{'constant_fold':3}}))
 """); deob.chmod(0o755)
   sus=w/'sus'; sus.write_text("""#!/usr/bin/env python3
 import json,sys
-path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTINEL' in text; weak='WEAK_SENTINEL' in text; print(json.dumps({'schema':'js-sus-scan/v7','files':[{'input':path,'bytes':1,'diagnostics':int(fatal),'fatal_error':fatal,'signal_count':0 if fatal else (1 if weak else 5),'signal_kinds':{} if fatal else ({'base64_call_arg':1} if weak else {'eval':2}),'top_score':0 if fatal or weak else 17,'clusters':[] if fatal or weak else [{'score':17}],'actionable_signal_count':0 if fatal else (1 if weak else 3),'actionable_signal_kinds':{} if fatal else ({'base64_call_arg':1} if weak else {'dynamic_code_call':3}),'actionable_top_score':0 if fatal or weak else 15,'actionable_clusters':[] if fatal or weak else [{'score':15}]}]}))
+path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTINEL' in text; weak='WEAK_SENTINEL' in text; print(json.dumps({'schema':'js-sus-scan/v8','files':[{'input':path,'bytes':1,'diagnostics':int(fatal),'fatal_error':fatal,'signal_count':0 if fatal else (1 if weak else 5),'signal_kinds':{} if fatal else ({'base64_call_arg':1} if weak else {'eval':2}),'top_score':0 if fatal or weak else 17,'clusters':[] if fatal or weak else [{'score':17}],'actionable_signal_count':0 if fatal else (1 if weak else 3),'actionable_signal_kinds':{} if fatal else ({'base64_call_arg':1} if weak else {'dynamic_code_call':3}),'actionable_top_score':0 if fatal or weak else 15,'actionable_clusters':[] if fatal or weak else [{'score':15}]}]}))
 """); sus.chmod(0o755)
-  sus_v8=w/'sus-v8'; sus_v8.write_text(sus.read_text().replace('js-sus-scan/v7','js-sus-scan/v8')); sus_v8.chmod(0o755)
-  semantic=subprocess.run([sys.executable,str(SEMANTIC),'--database',str(db),'--candidate-dir',str(cand),'--sus-scan',str(sus_v8),'--chunk-size','1','--nice','0'],check=True,text=True,capture_output=True)
+  sus_v9=w/'sus-v9'; sus_v9.write_text(sus.read_text().replace('js-sus-scan/v8','js-sus-scan/v9')); sus_v9.chmod(0o755)
+  semantic=subprocess.run([sys.executable,str(SEMANTIC),'--database',str(db),'--candidate-dir',str(cand),'--sus-scan',str(sus_v9),'--chunk-size','1','--nice','0'],check=True,text=True,capture_output=True)
   sem_report=json.loads(semantic.stdout[semantic.stdout.index('{'):]); assert sem_report['newly_scanned']==3,sem_report; assert sem_report['current_actionable']==1,sem_report; assert sem_report['current_weak_signals']==1,sem_report; assert sem_report['current_invalid']==1,sem_report
   assert (cand/'semantic-actionable.txt').read_text().strip()==str(cap/body)
   assert (cand/'semantic-invalid.txt').read_text().strip()==str(cap/invalid_body)
   assert (cand/'semantic-weak-signals.txt').read_text().strip()==str(cap/weak_body)
   assert (cand/'quick-focus.txt').read_text().strip()==str(cap/body)
-  semantic2=subprocess.run([sys.executable,str(SEMANTIC),'--database',str(db),'--candidate-dir',str(cand),'--sus-scan',str(sus_v8),'--chunk-size','1','--nice','0'],check=True,text=True,capture_output=True)
+  semantic2=subprocess.run([sys.executable,str(SEMANTIC),'--database',str(db),'--candidate-dir',str(cand),'--sus-scan',str(sus_v9),'--chunk-size','1','--nice','0'],check=True,text=True,capture_output=True)
   assert 'semantic pending=0' in semantic2.stdout,semantic2.stdout
-  # v7 -> v8 raw migration must rescan dynamic-code rows because literal
-  # source is demoted to raw-only evidence in v8. Unrelated rows carry forward.
+  # v8 -> v9 migration includes only rows outside the changed decoder domain.
   raw_migration_db=w/'raw-migration.sqlite'; src=sqlite3.connect(db); raw_db=sqlite3.connect(raw_migration_db); src.backup(raw_db); src.close()
-  raw_db.execute("INSERT OR REPLACE INTO body_semantic_scan SELECT sha256,'js-sus-scan/v7',scanned_at,diagnostics,fatal_error,raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,decode_encoding,decode_source,decode_had_errors,decode_uncertain,parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v8'")
-  raw_db.execute("DELETE FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v8'")
-  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v7'",('{}','{}',sha))
-  dynamic_call=json.dumps({'dynamic_code_call':1},separators=(',',':'))
-  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v7'",(dynamic_call,dynamic_call,invalid_sha))
-  dynamic_ctor=json.dumps({'dynamic_code_constructor':1},separators=(',',':'))
-  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v7'",(dynamic_ctor,dynamic_ctor,weak_sha))
+  raw_db.execute("INSERT OR REPLACE INTO body_semantic_scan SELECT sha256,'js-sus-scan/v8',scanned_at,diagnostics,fatal_error,raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,decode_encoding,decode_source,decode_had_errors,decode_uncertain,parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v9'")
+  raw_db.execute("DELETE FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v9'")
+  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v8'",('{}','{}',sha))
+  dynamic_call=json.dumps({'indexed_lookup':1},separators=(',',':'))
+  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=?, fatal_error=0, parser_fatal_error=0, analysis_complete=1 WHERE sha256=? AND scan_contract='js-sus-scan/v8'",(dynamic_call,dynamic_call,invalid_sha))
+  dynamic_ctor=json.dumps({'direct_table_decoder':1},separators=(',',':'))
+  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v8'",(dynamic_ctor,dynamic_ctor,weak_sha))
   raw_db.commit()
   spec=importlib.util.spec_from_file_location('semantic_index',SEMANTIC); semantic_index=importlib.util.module_from_spec(spec); spec.loader.exec_module(semantic_index)
   assert semantic_index.migrate_previous_contract(raw_db)==1
-  migrated_raw={r[0] for r in raw_db.execute("SELECT sha256 FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v8'")}
+  migrated_raw={r[0] for r in raw_db.execute("SELECT sha256 FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v9'")}
   assert migrated_raw=={sha},migrated_raw
   raw_db.close()
-  # v4 -> v5 migration is incremental and may only clone healthy rows whose
-  # raw post-deob signals are unaffected by the v8 dynamic-code policy.
+  # v5 -> v6 migration is incremental and excludes any potentially changed detector input.
   migration_db=w/'migration.sqlite'; src=sqlite3.connect(db); dst=sqlite3.connect(migration_db); src.backup(dst); src.close()
   spec=importlib.util.spec_from_file_location('progress_updater',UPDATER); updater=importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
   updater.ensure_schema(dst)
-  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':None,'output_bytes':1,'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':1,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':1,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]'}
-  cases=[(sha,cap/body,{}),(invalid_sha,cap/invalid_body,{'dynamic_code_call':1}),(weak_sha,cap/weak_body,{'dynamic_code_constructor':2,'string_timer_call':1})]
+  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':None,'output_bytes':1,'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':1,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':1,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]','deob_analysis_complete':None,'deob_iteration_limit':None}
+  cases=[(sha,cap/body,{}),(invalid_sha,cap/invalid_body,{'indexed_lookup':1}),(weak_sha,cap/weak_body,{'direct_table_decoder':2})]
   with dst:
    for case_sha,case_path,kinds in cases:
     row=dict(base); row.update({'sha256':case_sha,'input_path':str(case_path),'actionable_signal_kinds_json':json.dumps(kinds,separators=(',',':')),'actionable_signal_count':sum(kinds.values()),'raw_signal_kinds_json':json.dumps(kinds,separators=(',',':')),'raw_signal_count':sum(kinds.values())})
     updater.write_row(dst,row)
-  migrated=updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')
+  migrated=updater.migrate_previous_contract(dst)
   assert migrated==1,migrated
   migrated_shas={r[0] for r in dst.execute('SELECT sha256 FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,))}
   assert migrated_shas=={sha},migrated_shas
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==0
-  # If a previously excluded v4 row is later replaced by a healthy unaffected
+  inherited=dst.execute('SELECT pipeline_id,observed_at FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
+  assert inherited[0].startswith(updater.INHERITED_PIPELINE_PREFIX) and ':old-pipeline:' in inherited[0],inherited
+  assert inherited[1]==base['observed_at'],inherited
+  assert dst.execute('SELECT deob_analysis_complete FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()==(None,)
+  assert dst.execute("SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id='current-pipeline'",(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0
+  rescan_dir=w/'contract-candidates'; counts=updater.refresh_candidate_lists(dst,rescan_dir)
+  assert counts['contract-rescan']==2,counts
+  assert set((rescan_dir/'contract-rescan.txt').read_text().splitlines())=={str(cap/invalid_body),str(cap/weak_body)}
+  assert updater.migrate_previous_contract(dst)==0
+  # If a previously excluded v5 row is later replaced by a healthy unaffected
   # result, a subsequent migration invocation must pick it up exactly once.
   row=dict(base); row.update({'sha256':invalid_sha,'input_path':str(cap/invalid_body),'observed_at':'2026-01-02T00:00:00+00:00','actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0})
   with dst: updater.write_row(dst,row)
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==1
+  assert updater.migrate_previous_contract(dst)==1
   migrated_shas={r[0] for r in dst.execute('SELECT sha256 FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,))}
   assert migrated_shas=={sha,invalid_sha},migrated_shas
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'current-pipeline')==0
-  assert updater.migrate_previous_contract(dst,updater.ANALYSIS_CONTRACT,'future-pipeline')==0
+  assert updater.migrate_previous_contract(dst)==0
+  assert updater.migrate_previous_contract(dst)==0
   assert dst.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id=?',(updater.ANALYSIS_CONTRACT,'future-pipeline')).fetchone()[0]==0
+  # Fresh evidence has its own identity, and wins the latest view even after migration.
+  fresh=dict(base); fresh.update({'sha256':sha,'input_path':str(cap/body),'analysis_contract':updater.ANALYSIS_CONTRACT,'pipeline_id':'current-pipeline','observed_at':'2026-02-01T00:00:00+00:00','actionable_signal_kinds_json':'{}'})
+  with dst: updater.write_row(dst,fresh)
+  assert updater.migrate_previous_contract(dst)==0
+  assert dst.execute('SELECT pipeline_id FROM body_analysis_latest WHERE sha256=? AND analysis_contract=?',(sha,updater.ANALYSIS_CONTRACT)).fetchone()==('current-pipeline',)
+  assert dst.execute('SELECT COUNT(*) FROM body_analysis_run WHERE sha256=? AND analysis_contract=?',(sha,updater.ANALYSIS_CONTRACT)).fetchone()[0]==2
+  try:
+   updater.pipeline_id('inherited:forged')
+  except SystemExit:
+   pass
+  else:
+   raise AssertionError('reserved inheritance prefix accepted as a fresh pipeline')
   dst.close()
   for label,overrides in [
    ('deob-timeout',{'deob_error':'timeout after 60s','deob_status':'timeout'}),
@@ -85,7 +103,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    bad_db=w/f'migration-{label}.sqlite'; src=sqlite3.connect(db); bad=sqlite3.connect(bad_db); src.backup(bad); src.close(); updater.ensure_schema(bad)
    row=dict(base); row.update({'sha256':sha,'input_path':str(cap/body),'actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0}); row.update(overrides)
    with bad: updater.write_row(bad,row)
-   assert updater.migrate_previous_contract(bad,updater.ANALYSIS_CONTRACT,'current-pipeline')==0,label
+   assert updater.migrate_previous_contract(bad)==0,label
    assert bad.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0,label
    bad.close()
   assert updater.classify_deob_failure('timeout after 60s')==('timeout',None)
@@ -94,7 +112,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   refusal_db=w/'migration-refusal.sqlite'; src=sqlite3.connect(db); refusal=sqlite3.connect(refusal_db); src.backup(refusal); src.close(); updater.ensure_schema(refusal)
   row=dict(base); row.update({'sha256':sha,'input_path':str(cap/body),'deob_error':'Error: source rejected by safe deobfuscation: dynamic-with-scope','deob_status':'refused','deob_refusal_reason':'dynamic-with-scope','actionable_signal_kinds_json':'{}','actionable_signal_count':0,'raw_signal_kinds_json':'{}','raw_signal_count':0})
   with refusal: updater.write_row(refusal,row)
-  assert updater.migrate_previous_contract(refusal,updater.ANALYSIS_CONTRACT,'current-pipeline')==1
+  assert updater.migrate_previous_contract(refusal)==1
   migrated=refusal.execute('SELECT deob_status,deob_refusal_reason FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
   assert migrated==('refused','dynamic-with-scope'),migrated
   refusal.close()
@@ -106,26 +124,35 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    ('exit', '#!/bin/sh\nexit 2\n'),
    ('missing', '#!/bin/sh\nexit 0\n'),
    ('hash', deob.read_text().replace("'output_sha256':sha", "'output_sha256':'invalid'")),
+   ('missing-completeness',deob.read_text().replace("'analysis_complete':True,","")),
    ('guarantee', deob.read_text().replace("'presentation_formatted':False", "'presentation_formatted':True")),
   ]:
    broken=w/f'deob-{label}'; broken.write_text(script); broken.chmod(0o755)
-   cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(broken),'--sus-scan',str(sus_v8),'--pipeline-id',f'broken-{label}','--nice','0'],text=True,capture_output=True)
+   cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(broken),'--sus-scan',str(sus_v9),'--pipeline-id',f'broken-{label}','--nice','0'],text=True,capture_output=True)
    report=json.loads(cp.stdout)
    assert cp.returncode==1 and report['recorded']==0 and len(report['errors'])==1,(label,report)
    with sqlite3.connect(db) as con:
     assert con.execute('SELECT COUNT(*) FROM body_analysis_run WHERE pipeline_id=?',(f'broken-{label}',)).fetchone()[0]==0
-  cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
-  report=json.loads(cp.stdout); assert report['recorded']==1,report; assert report['scheduled']==1,report; assert report['deob_status'].get('ok')==1,report; assert report['skipped_existing']==0,report; assert report['best_known']['residual']==1,report
-  cp2=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
+  cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
+  report=json.loads(cp.stdout); assert report['recorded']==1,report; assert report['latest_inherited']==0 and report['latest_fresh']==1,report; assert report['scheduled']==1,report; assert report['deob_status'].get('ok')==1,report; assert report['skipped_existing']==0,report; assert report['best_known']['residual']==1,report
+  cp2=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
   report2=json.loads(cp2.stdout); assert report2['requested']==1,report2; assert report2['scheduled']==0,report2; assert report2['skipped_existing']==1,report2; assert report2['recorded']==0,report2
-  invalid_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(invalid_paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
+  invalid_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(invalid_paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
   invalid_report=json.loads(invalid_cp.stdout); assert invalid_report['recorded']==1,invalid_report; assert invalid_report['best_known']['invalid']==1,invalid_report; assert invalid_report['best_known']['residual']==1,invalid_report
-  weak_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(weak_paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
+  weak_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(weak_paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v9),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
   weak_report=json.loads(weak_cp.stdout); assert weak_report['recorded']==1,weak_report; assert weak_report['best_known']['weak_signals']==1,weak_report; assert weak_report['best_known']['residual']==1,weak_report; assert weak_report['best_known']['invalid']==1,weak_report
   con=sqlite3.connect(db); row=con.execute('SELECT actionable_top_score,actionable_signal_count,transform_total FROM body_analysis_best WHERE sha256=?',(sha,)).fetchone(); assert row==(15,3,3),row; con.close()
   assert (cand/'known-invalid.txt').read_text().strip()==str(cap/invalid_body)
   assert (cand/'known-weak-signals.txt').read_text().strip()==str(cap/weak_body)
+  assert report['deob_analysis_complete']=={'complete':1,'incomplete':0,'unknown_or_not_run':0},report
+  partial=w/'deob-partial';partial.write_text(deob.read_text().replace("'analysis_complete':True","'analysis_complete':False"));partial.chmod(0o755)
+  incomplete_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(partial),'--sus-scan',str(sus_v9),'--pipeline-id','test-incomplete','--max-iterations','2','--nice','0'],check=True,text=True,capture_output=True)
+  incomplete=json.loads(incomplete_cp.stdout)
+  assert incomplete['deob_analysis_complete']=={'complete':2,'incomplete':1,'unknown_or_not_run':0},incomplete
+  assert (cand/'deob-unfinished.txt').read_text().strip()==str(cap/body)
+  with sqlite3.connect(db) as con:
+   assert con.execute("SELECT analysis_complete,deob_analysis_complete,deob_iteration_limit FROM body_analysis_latest WHERE sha256=?",(sha,)).fetchone()==(1,0,2)
   assert (cand/'known-residual.txt').read_text().strip()==str(cap/body); assert (cand/'quick-focus.txt').read_text().strip()==str(cap/body)
-  sample=subprocess.run([sys.executable,str(SAMPLER),'--database',str(db),'--sus-scan',str(sus_v8),'--sample-per-stratum','1'],check=True,text=True,capture_output=True); sampled=json.loads(sample.stdout); assert sampled['schema']=='js-redox-corpus-classifier-sample/v2',sampled
+  sample=subprocess.run([sys.executable,str(SAMPLER),'--database',str(db),'--sus-scan',str(sus_v9),'--sample-per-stratum','1'],check=True,text=True,capture_output=True); sampled=json.loads(sample.stdout); assert sampled['schema']=='js-redox-corpus-classifier-sample/v2',sampled
   print('PASS: corpus progress records post-deob semantic residuals and refreshes focus candidates')
 if __name__=='__main__': main()

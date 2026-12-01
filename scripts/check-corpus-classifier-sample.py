@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT
+from analysis_contract import SEMANTIC_CONTRACT
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
@@ -79,6 +80,8 @@ def scan(binary: Path, row: dict) -> dict:
     if cp.returncode:
         return {**row, "error": (cp.stderr or cp.stdout).strip()[:2000]}
     payload = json.loads(cp.stdout)
+    if payload.get("schema") != SEMANTIC_CONTRACT:
+        return {**row, "error": f"unexpected scanner contract {payload.get('schema')!r}"}
     files = payload.get("files") or []
     if len(files) != 1:
         return {**row, "error": f"unexpected files={len(files)}"}

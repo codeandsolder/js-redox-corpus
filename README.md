@@ -34,7 +34,7 @@ The initial tooling was extracted from `codeandsolder/js-redox` after these sour
 - `8f894c0` — browser-aware decoding and grading ledger
 - `315b3cb` — incremental grading/resume fixes
 
-Analysis rows retain their existing contract identifiers. New default pipeline IDs include both this repository commit and the js-redox engine commit.
+Historical analysis rows retain their original contract identifiers. Current contracts are scanner v9 and post-deobfuscation v6; they distinguish lexical decoder evidence from spelling coincidences. Migration carries forward healthy rows without either raw indexed lookups or old direct-table decoder signals. All potentially affected rows are reanalyzed rather than silently relabeled. Inherited grades have an explicit inherited pipeline ID carrying the original source pipeline and observation time; the progress report separates inherited and freshly executed latest grades. New default pipeline IDs include both repository commits, iteration cap and timeout. The deobfuscation cap defaults to 64 and can be set with `--max-iterations`. Scanner completeness and deobfuscator completeness are separate fields; historical unknowns remain unknown. Zero-signal grades are detector observations, not proof of completed deobfuscation. Automated zero-residual review requires both analyses complete and the reproduced output hash to match its grade.
 
 ## Candidate-set semantics
 
@@ -46,6 +46,8 @@ Fatal parser inputs are tracked separately from analyzable residual work:
 - `semantic-actionable.txt` / `known-residual.txt` — non-fatal bodies with at least one actionable cluster (`actionable_top_score > 0`).
 - `semantic-weak-signals.txt` / `known-weak-signals.txt` — non-fatal bodies with actionable primitives that never form a cluster at the configured threshold. Evidence is preserved, but these do not count as residual debt.
 - `semantic-zero.txt` / `known-zero.txt` — non-fatal bodies with no actionable signals at all.
+- `deob-unfinished.txt` — bodies whose latest deobfuscator report explicitly did not reach analysis completion.
+- `contract-rescan.txt` — previously graded canonical bodies without a current-contract result after selective migration; regrade these to restore complete coverage.
 - `quick-focus.txt` — clustered residual work worth improving next; weak-only and known-invalid bodies are intentionally excluded.
 
 `semantic-untested.txt` should therefore be empty after a complete semantic pass over the canonical corpus. A non-empty file means genuinely missing semantic work, not an alternate transport representation.

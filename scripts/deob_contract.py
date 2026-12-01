@@ -4,7 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
-ANALYSIS_CONTRACT = "safe-deob+sus/v5"
+DEFAULT_MAX_ITERATIONS = 64
+
 DEOB_REFUSAL_PREFIX = "Error: source rejected by safe deobfuscation: "
 
 
@@ -23,12 +24,12 @@ def classify_deob_failure(message: str) -> tuple[str, str | None]:
     return "error", None
 
 
-def run_deob(binary: Path, source: Path, output: Path, report: Path, timeout: float):
+def run_deob(binary: Path, source: Path, output: Path, report: Path, timeout: float, max_iterations: int = DEFAULT_MAX_ITERATIONS):
     """Return proof, status, reason and error; infrastructure failures raise."""
     input_sha = sha256_file(source)
     try:
         cp = subprocess.run(
-            [str(binary), "source", str(source), str(output), "--report", str(report)],
+            [str(binary), "source", str(source), str(output), "--report", str(report), "--max-iterations", str(max_iterations)],
             capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -47,6 +48,9 @@ def run_deob(binary: Path, source: Path, output: Path, report: Path, timeout: fl
         proof.get("schema") != "js-safe-deobfuscate/v3"
         or proof.get("input_sha256") != input_sha
         or proof.get("output_sha256") != output_sha
+        or type(proof.get("analysis_complete")) is not bool
+        or type(proof.get("iterations")) is not int
+        or not 0 <= proof["iterations"] <= max_iterations
         or proof.get("safe_static_only") is not True
         or proof.get("presentation_formatted") is not False
         or proof.get("runtime_semantics_preserved_by_design") is not True
