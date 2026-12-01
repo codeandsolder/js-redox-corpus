@@ -337,14 +337,14 @@ def review_source(client: StdioClient, source: str, expected_output_tokens: int)
     return review, {"selected": selected, "response": response}
 
 
-def latest_pipeline(db: sqlite3.Connection, digest: str) -> str:
+def latest_pipeline(db: sqlite3.Connection, digest: str) -> tuple[str,str,int]:
     row = db.execute(
-        "SELECT pipeline_id FROM body_analysis_latest WHERE sha256=? AND analysis_contract=?",
+        "SELECT pipeline_id,output_sha256,deob_iteration_limit FROM body_analysis_latest WHERE sha256=? AND analysis_contract=? AND deob_analysis_complete=1 AND analysis_complete=1 AND fatal_error=0 AND actionable_top_score=0 AND actionable_signal_count=0",
         (digest, ANALYSIS_CONTRACT),
     ).fetchone()
     if row is None:
         raise RuntimeError(f"no deterministic latest result for {digest}")
-    return str(row[0])
+    return str(row[0]),str(row[1]),int(row[2])
 
 
 def main() -> None:
@@ -381,16 +381,18 @@ def main() -> None:
     try:
         for index, path in enumerate(paths, 1):
             digest = sha256(path)
-            pipeline = latest_pipeline(db, digest)
+            pipeline, expected_sha, max_iterations = latest_pipeline(db, digest)
             with tempfile.TemporaryDirectory(prefix="js-redox-llm-review-") as tmp:
                 out = Path(tmp) / f"{digest}.js"
                 report = Path(tmp) / "deob.json"
                 try:
                     proof, status, _, error = run_deob(
-                        args.deobfuscate_safe, path, out, report, args.deob_timeout_seconds,
+                        args.deobfuscate_safe, path, out, report, args.deob_timeout_seconds, max_iterations,
                     )
                     if status != "ok":
                         raise RuntimeError(error)
+                    if not proof["analysis_complete"] or proof["output_sha256"] != expected_sha:
+                        raise RuntimeError("reproduced output differs from completed deterministic grade")
                 except (RuntimeError, ValueError, OSError) as exc:
                     counts["errors"] += 1
                     print(json.dumps({"sha256": digest, "status": "deob_error", "error": str(exc)}), flush=True)

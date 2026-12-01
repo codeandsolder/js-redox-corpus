@@ -19,7 +19,7 @@ def main():
   deob=w/'deob'; deob.write_text("""#!/usr/bin/env python3
 import hashlib,json,shutil,sys
 from pathlib import Path
-assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'transforms':{'constant_fold':3}}))
+assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'analysis_complete':True,'transforms':{'constant_fold':3}}))
 """); deob.chmod(0o755)
   sus=w/'sus'; sus.write_text("""#!/usr/bin/env python3
 import json,sys
@@ -53,7 +53,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   migration_db=w/'migration.sqlite'; src=sqlite3.connect(db); dst=sqlite3.connect(migration_db); src.backup(dst); src.close()
   spec=importlib.util.spec_from_file_location('progress_updater',UPDATER); updater=importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
   updater.ensure_schema(dst)
-  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':None,'output_bytes':1,'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':1,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':1,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]'}
+  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':None,'output_bytes':1,'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':1,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':1,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]','deob_analysis_complete':None,'deob_iteration_limit':None}
   cases=[(sha,cap/body,{}),(invalid_sha,cap/invalid_body,{'indexed_lookup':1}),(weak_sha,cap/weak_body,{'direct_table_decoder':2})]
   with dst:
    for case_sha,case_path,kinds in cases:
@@ -66,6 +66,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   inherited=dst.execute('SELECT pipeline_id,observed_at FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()
   assert inherited[0].startswith(updater.INHERITED_PIPELINE_PREFIX) and ':old-pipeline:' in inherited[0],inherited
   assert inherited[1]==base['observed_at'],inherited
+  assert dst.execute('SELECT deob_analysis_complete FROM body_analysis_run WHERE analysis_contract=?',(updater.ANALYSIS_CONTRACT,)).fetchone()==(None,)
   assert dst.execute("SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=? AND pipeline_id='current-pipeline'",(updater.ANALYSIS_CONTRACT,)).fetchone()[0]==0
   rescan_dir=w/'contract-candidates'; counts=updater.refresh_candidate_lists(dst,rescan_dir)
   assert counts['contract-rescan']==2,counts
@@ -123,6 +124,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    ('exit', '#!/bin/sh\nexit 2\n'),
    ('missing', '#!/bin/sh\nexit 0\n'),
    ('hash', deob.read_text().replace("'output_sha256':sha", "'output_sha256':'invalid'")),
+   ('missing-completeness',deob.read_text().replace("'analysis_complete':True,","")),
    ('guarantee', deob.read_text().replace("'presentation_formatted':False", "'presentation_formatted':True")),
   ]:
    broken=w/f'deob-{label}'; broken.write_text(script); broken.chmod(0o755)
@@ -142,6 +144,14 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   con=sqlite3.connect(db); row=con.execute('SELECT actionable_top_score,actionable_signal_count,transform_total FROM body_analysis_best WHERE sha256=?',(sha,)).fetchone(); assert row==(15,3,3),row; con.close()
   assert (cand/'known-invalid.txt').read_text().strip()==str(cap/invalid_body)
   assert (cand/'known-weak-signals.txt').read_text().strip()==str(cap/weak_body)
+  assert report['deob_analysis_complete']=={'complete':1,'incomplete':0,'unknown_or_not_run':0},report
+  partial=w/'deob-partial';partial.write_text(deob.read_text().replace("'analysis_complete':True","'analysis_complete':False"));partial.chmod(0o755)
+  incomplete_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(partial),'--sus-scan',str(sus_v9),'--pipeline-id','test-incomplete','--max-iterations','2','--nice','0'],check=True,text=True,capture_output=True)
+  incomplete=json.loads(incomplete_cp.stdout)
+  assert incomplete['deob_analysis_complete']=={'complete':2,'incomplete':1,'unknown_or_not_run':0},incomplete
+  assert (cand/'deob-unfinished.txt').read_text().strip()==str(cap/body)
+  with sqlite3.connect(db) as con:
+   assert con.execute("SELECT analysis_complete,deob_analysis_complete,deob_iteration_limit FROM body_analysis_latest WHERE sha256=?",(sha,)).fetchone()==(1,0,2)
   assert (cand/'known-residual.txt').read_text().strip()==str(cap/body); assert (cand/'quick-focus.txt').read_text().strip()==str(cap/body)
   sample=subprocess.run([sys.executable,str(SAMPLER),'--database',str(db),'--sus-scan',str(sus_v9),'--sample-per-stratum','1'],check=True,text=True,capture_output=True); sampled=json.loads(sample.stdout); assert sampled['schema']=='js-redox-corpus-classifier-sample/v2',sampled
   print('PASS: corpus progress records post-deob semantic residuals and refreshes focus candidates')
