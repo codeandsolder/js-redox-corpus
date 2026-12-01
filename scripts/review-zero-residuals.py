@@ -13,7 +13,8 @@ import tempfile
 from pathlib import Path
 
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT
-from deob_contract import ANALYSIS_CONTRACT, run_deob
+from analysis_contract import ANALYSIS_CONTRACT
+from deob_contract import run_deob
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"

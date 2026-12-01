@@ -17,8 +17,7 @@ DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
 DEFAULT_CANDIDATES = DEFAULT_CORPUS / "preclass/candidates"
 DEFAULT_SUS = JS_REDOX_ROOT / ".cargo-target-nodebug/release/sus-scan"
-SEMANTIC_CONTRACT = "js-sus-scan/v8"
-PREVIOUS_SEMANTIC_CONTRACT = "js-sus-scan/v7"
+from analysis_contract import SEMANTIC_CONTRACT, PREVIOUS_SEMANTIC_CONTRACT, UNAFFECTED_SCANNER_ROW
 
 SEMANTIC_CANDIDATE_NAMES = (
     "semantic-actionable",
@@ -78,11 +77,11 @@ def ensure_schema(db: sqlite3.Connection) -> None:
 
 
 def migrate_previous_contract(db: sqlite3.Connection) -> int:
-    """Carry forward v7 rows unaffected by v8 literal-dynamic-code policy."""
+    """Carry forward rows outside the changed decoder detector domain."""
     before = db.total_changes
     with db:
         db.execute(
-            """
+            f"""
             INSERT OR IGNORE INTO body_semantic_scan (
               sha256,scan_contract,scanned_at,diagnostics,fatal_error,
               raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,
@@ -99,9 +98,8 @@ def migrate_previous_contract(db: sqlite3.Connection) -> int:
                    old.parse_recovery,old.opaque_parse_spans_json
             FROM body_semantic_scan old
             WHERE old.scan_contract=? AND old.fatal_error=0
-              AND old.raw_signal_kinds_json NOT LIKE '%"dynamic_code_call"%'
-              AND old.raw_signal_kinds_json NOT LIKE '%"dynamic_code_constructor"%'
-              AND old.raw_signal_kinds_json NOT LIKE '%"string_timer_call"%'
+              AND {UNAFFECTED_SCANNER_ROW}
+              AND old.parser_fatal_error=0 AND old.analysis_complete!=0
               AND EXISTS (SELECT 1 FROM current_body c WHERE c.sha256=old.sha256)
               AND NOT EXISTS (
                 SELECT 1 FROM body_representation_edge e

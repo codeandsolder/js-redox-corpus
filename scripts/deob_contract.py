@@ -4,7 +4,6 @@ import json
 import subprocess
 from pathlib import Path
 
-ANALYSIS_CONTRACT = "safe-deob+sus/v5"
 DEOB_REFUSAL_PREFIX = "Error: source rejected by safe deobfuscation: "
 
 

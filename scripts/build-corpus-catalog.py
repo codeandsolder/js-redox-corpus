@@ -35,8 +35,9 @@ def whatwg_windows_1252(raw: bytes) -> bytes:
     """Decode bytes using the WHATWG Windows-1252 index and emit UTF-8."""
     return raw.decode("latin1").translate(WINDOWS_1252_C1).encode("utf-8")
 
-PROGRESS_CONTRACT = "safe-deob+sus/v5"
-SEMANTIC_CONTRACT = "js-sus-scan/v8"
+from analysis_contract import (
+    ANALYSIS_CONTRACT as PROGRESS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT, SEMANTIC_CONTRACT,
+)
 
 TRIVIAL_ANONYMOUS = {
     "", "[]", "{}", "({})", "null", "undefined", "true", "false", "0", "1",
@@ -162,6 +163,12 @@ CANDIDATE_QUERIES = {
           OR (f.feature = 'large_minified' AND c.cohort_count = 1)
         )
         ORDER BY c.cohort_count ASC, c.domain_count ASC, c.bytes DESC, c.sha256
+    """,
+    "contract-rescan": f"""
+        SELECT c.representative_path FROM current_body c
+        WHERE EXISTS (SELECT 1 FROM body_analysis_run old WHERE old.sha256=c.sha256 AND old.analysis_contract='{PREVIOUS_ANALYSIS_CONTRACT}')
+          AND NOT EXISTS (SELECT 1 FROM body_analysis_latest l WHERE l.sha256=c.sha256 AND l.analysis_contract='{PROGRESS_CONTRACT}')
+        ORDER BY c.bytes ASC, c.sha256
     """,
     "known-invalid": f"""
         SELECT c.representative_path FROM current_body c JOIN body_analysis_best b USING (sha256)
