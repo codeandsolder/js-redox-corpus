@@ -5,7 +5,9 @@ import argparse, datetime as dt, importlib.util, json, os, sqlite3, subprocess, 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT, REPO_ROOT
-from analysis_contract import ANALYSIS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT, SEMANTIC_CONTRACT as SUS_CONTRACT, UNAFFECTED_SCANNER_ROW
+from analysis_contract import (ANALYSIS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT,
+                               SEMANTIC_CONTRACT as SUS_CONTRACT, UNAFFECTED_SCANNER_ROW,
+                               register_selector_migration_proof)
 from deob_contract import DEFAULT_MAX_ITERATIONS, DEOB_REFUSAL_PREFIX, classify_deob_failure, run_deob, sha256_file
 ROOT=REPO_ROOT
 DEFAULT_CORPUS=CORPUS_ROOT; DEFAULT_DB=DEFAULT_CORPUS/'preclass/corpus.sqlite'; DEFAULT_CANDIDATES=DEFAULT_CORPUS/'preclass/candidates'
@@ -74,6 +76,7 @@ def migrate_previous_contract(db):
  source_rows=db.execute('SELECT COUNT(*) FROM body_analysis_run WHERE analysis_contract=?',(PREVIOUS_ANALYSIS_CONTRACT,)).fetchone()[0]
  source_max=db.execute('SELECT MAX(observed_at) FROM body_analysis_run WHERE analysis_contract=?',(PREVIOUS_ANALYSIS_CONTRACT,)).fetchone()[0]
  if state==(PREVIOUS_ANALYSIS_CONTRACT,migration_id,source_rows,source_max): return 0
+ register_selector_migration_proof(db)
  before=db.total_changes
  with db:
   db.execute(f"""
@@ -101,6 +104,11 @@ def migrate_previous_contract(db):
    AND analysis_complete!=0
    AND {UNAFFECTED_SCANNER_ROW}
    AND EXISTS(SELECT 1 FROM current_body c WHERE c.sha256=previous.sha256)
+   AND selector_scan_unchanged(
+    (SELECT output.representative_path FROM current_body output
+     WHERE output.sha256=previous.output_sha256),
+    previous.output_sha256
+   )=1
    AND NOT EXISTS(
     SELECT 1 FROM body_representation_edge e
     WHERE e.transport_sha256=previous.sha256 AND e.evidence LIKE 'exact:%'
