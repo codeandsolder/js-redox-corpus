@@ -19,7 +19,7 @@ def main():
   deob=w/'deob'; deob.write_text("""#!/usr/bin/env python3
 import hashlib,json,shutil,sys
 from pathlib import Path
-a=sys.argv[1:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v1','input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'transforms':{'constant_fold':3}}))
+assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'transforms':{'constant_fold':3}}))
 """); deob.chmod(0o755)
   sus=w/'sus'; sus.write_text("""#!/usr/bin/env python3
 import json,sys
@@ -101,6 +101,19 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   paths=w/'paths.txt'; paths.write_text(str(cap/body)+'\n')
   invalid_paths=w/'invalid-paths.txt'; invalid_paths.write_text(str(cap/invalid_body)+'\n')
   weak_paths=w/'weak-paths.txt'; weak_paths.write_text(str(cap/weak_body)+'\n')
+  # Operational failures and mismatched proof artifacts cannot become grades.
+  for label, script in [
+   ('exit', '#!/bin/sh\nexit 2\n'),
+   ('missing', '#!/bin/sh\nexit 0\n'),
+   ('hash', deob.read_text().replace("'output_sha256':sha", "'output_sha256':'invalid'")),
+   ('guarantee', deob.read_text().replace("'presentation_formatted':False", "'presentation_formatted':True")),
+  ]:
+   broken=w/f'deob-{label}'; broken.write_text(script); broken.chmod(0o755)
+   cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(broken),'--sus-scan',str(sus_v8),'--pipeline-id',f'broken-{label}','--nice','0'],text=True,capture_output=True)
+   report=json.loads(cp.stdout)
+   assert cp.returncode==1 and report['recorded']==0 and len(report['errors'])==1,(label,report)
+   with sqlite3.connect(db) as con:
+    assert con.execute('SELECT COUNT(*) FROM body_analysis_run WHERE pipeline_id=?',(f'broken-{label}',)).fetchone()[0]==0
   cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
   report=json.loads(cp.stdout); assert report['recorded']==1,report; assert report['scheduled']==1,report; assert report['deob_status'].get('ok')==1,report; assert report['skipped_existing']==0,report; assert report['best_known']['residual']==1,report
   cp2=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(deob),'--sus-scan',str(sus_v8),'--pipeline-id','test-p1','--nice','0'],check=True,text=True,capture_output=True)
