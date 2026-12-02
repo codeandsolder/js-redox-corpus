@@ -6,48 +6,45 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
-SEMANTIC_CONTRACT = "js-sus-scan/v10"
-PREVIOUS_SEMANTIC_CONTRACT = "js-sus-scan/v9"
-ANALYSIS_CONTRACT = "safe-deob+sus/v7"
-PREVIOUS_ANALYSIS_CONTRACT = "safe-deob+sus/v6"
+SEMANTIC_CONTRACT = "js-sus-scan/v11"
+PREVIOUS_SEMANTIC_CONTRACT = "js-sus-scan/v10"
+ANALYSIS_CONTRACT = "safe-deob+sus/v8"
+PREVIOUS_ANALYSIS_CONTRACT = "safe-deob+sus/v7"
 
-# A v9 selector signal can change even if an inconsistent historical row
-# claims to describe a source without an equality comparison. Also require
-# the absence of parser recovery when inheriting exact-source evidence.
-UNAFFECTED_SCANNER_ROW = """raw_signal_kinds_json NOT LIKE '%"selector_dispatcher"%'
+# v11 only reclassifies existing v10 mba_helper candidates; discovery
+# eligibility and raw weights are unchanged. Complete v10 evidence with no
+# such candidate is unaffected, provided the exact scanned bytes still exist.
+UNAFFECTED_SCANNER_ROW = """json_valid(raw_signal_kinds_json)
+    AND json_valid(actionable_signal_kinds_json)
+    AND CASE WHEN json_valid(raw_signal_kinds_json)
+        THEN json_type(raw_signal_kinds_json) = 'object'
+         AND json_type(raw_signal_kinds_json, '$.mba_helper') IS NULL
+        ELSE 0 END
+    AND CASE WHEN json_valid(actionable_signal_kinds_json)
+        THEN json_type(actionable_signal_kinds_json) = 'object'
+         AND json_type(actionable_signal_kinds_json, '$.mba_helper') IS NULL
+        ELSE 0 END
     AND parse_recovery IS NULL"""
 
-SELECTOR_MIGRATION_CHUNK_BYTES = 64 * 1024
+MIGRATION_CHUNK_BYTES = 64 * 1024
 
 
-def selector_scan_unchanged(path: str | None, expected_sha256: str | None) -> int:
-    """Prove that the exact scanned UTF-8 bytes contain no equality operator.
-
-    Both selector detectors require a BinaryExpression with an equality
-    operator; these tokens cannot be encoded with identifier escapes in JS.
-    Searching literal bytes is only a necessary-condition exclusion, not a
-    parser or obfuscation classifier. UTF-8 validation avoids incorrectly
-    inheriting a source whose actual decoded text uses another encoding.
-    """
+def scanner_input_unchanged(path: str | None, expected_sha256: str | None) -> int:
+    """Verify exact retained UTF-8 bytes for inherited scanner evidence."""
     if not path or not expected_sha256:
         return 0
     digest = hashlib.sha256()
     decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
-    previous = b""
     try:
         with Path(path).open("rb") as source:
-            while chunk := source.read(SELECTOR_MIGRATION_CHUNK_BYTES):
-                boundary = previous + chunk
-                if b"==" in boundary or b"!=" in boundary:
-                    return 0
+            while chunk := source.read(MIGRATION_CHUNK_BYTES):
                 digest.update(chunk)
                 decoder.decode(chunk)
-                previous = chunk[-1:]
         decoder.decode(b"", final=True)
     except (OSError, UnicodeError):
         return 0
     return int(digest.hexdigest() == expected_sha256)
 
 
-def register_selector_migration_proof(db: sqlite3.Connection) -> None:
-    db.create_function("selector_scan_unchanged", 2, selector_scan_unchanged)
+def register_scanner_migration_proof(db: sqlite3.Connection) -> None:
+    db.create_function("scanner_input_unchanged", 2, scanner_input_unchanged)
