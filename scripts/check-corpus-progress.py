@@ -38,11 +38,11 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   raw_migration_db=w/'raw-migration.sqlite'; src=sqlite3.connect(db); raw_db=sqlite3.connect(raw_migration_db); src.backup(raw_db); src.close()
   raw_db.execute("INSERT OR REPLACE INTO body_semantic_scan SELECT sha256,'js-sus-scan/v10',scanned_at,diagnostics,fatal_error,raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,decode_encoding,decode_source,decode_had_errors,decode_uncertain,parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v11'")
   raw_db.execute("DELETE FROM body_semantic_scan WHERE scan_contract='js-sus-scan/v11'")
-  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v10'",('{}','{}',sha))
+  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=?, raw_signal_count=0, actionable_signal_count=0 WHERE sha256=? AND scan_contract='js-sus-scan/v10'",('{}','{}',sha))
   dynamic_call=json.dumps({},separators=(',',':'))
   raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=?, fatal_error=0, parser_fatal_error=0, analysis_complete=0 WHERE sha256=? AND scan_contract='js-sus-scan/v10'",(dynamic_call,dynamic_call,invalid_sha))
   dynamic_ctor=json.dumps({'mba_helper':1},separators=(',',':'))
-  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=? WHERE sha256=? AND scan_contract='js-sus-scan/v10'",(dynamic_ctor,dynamic_ctor,weak_sha))
+  raw_db.execute("UPDATE body_semantic_scan SET raw_signal_kinds_json=?, actionable_signal_kinds_json=?, raw_signal_count=1, actionable_signal_count=1 WHERE sha256=? AND scan_contract='js-sus-scan/v10'",(dynamic_ctor,dynamic_ctor,weak_sha))
   raw_db.commit()
   spec=importlib.util.spec_from_file_location('semantic_index',SEMANTIC); semantic_index=importlib.util.module_from_spec(spec); spec.loader.exec_module(semantic_index)
   assert semantic_index.migrate_previous_contract(raw_db)==1
@@ -51,6 +51,20 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   assert semantic_index.migrate_previous_contract(raw_db)==0
   raw_db.close()
   from analysis_contract import MIGRATION_CHUNK_BYTES, scanner_input_unchanged
+  from analysis_contract import unaffected_numeric_helper_inventory
+  for raw,raw_count,act,act_count,expected in [
+   ('{}',0,'{}',0,1),
+   ('{"bitwise_mix":4,"eval":1}',5,'{"eval":1}',1,1),
+   ('{"mba_helper":1}',1,'{}',0,0),
+   ('{}',1,'{}',0,0),
+   ('{"eval":1}',1,'{"eval":2}',2,0),
+   ('{"eval":1,"eval":1}',1,'{}',0,0),
+   ('{"eval":true}',1,'{}',0,0),
+   ('{"eval":null}',0,'{}',0,0),
+   ('[]',0,'{}',0,0),
+   ('{',0,'{}',0,0),
+  ]:
+   assert unaffected_numeric_helper_inventory(raw,raw_count,act,act_count)==expected
   witness=w/'scanner-byte-witness.js'
   for data, expected in [
    (b'let x=1;',1),
@@ -69,7 +83,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   migration_db=w/'migration.sqlite'; src=sqlite3.connect(db); dst=sqlite3.connect(migration_db); src.backup(dst); src.close()
   spec=importlib.util.spec_from_file_location('progress_updater',UPDATER); updater=importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
   updater.ensure_schema(dst)
-  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':sha,'output_bytes':len(raw),'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':1,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':1,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]','deob_analysis_complete':None,'deob_iteration_limit':None}
+  base={'analysis_contract':updater.PREVIOUS_ANALYSIS_CONTRACT,'pipeline_id':'old-pipeline','observed_at':'2026-01-01T00:00:00+00:00','output_sha256':sha,'output_bytes':len(raw),'deob_changed':0,'deob_iterations':1,'transform_total':0,'transforms_json':'{}','deob_error':None,'deob_status':'ok','deob_refusal_reason':None,'diagnostics':0,'fatal_error':0,'raw_signal_count':0,'raw_cluster_count':1,'raw_top_score':10,'raw_signal_kinds_json':'{}','actionable_signal_count':0,'actionable_cluster_count':1,'actionable_top_score':10,'parser_fatal_error':0,'analysis_complete':1,'parse_recovery':None,'opaque_parse_spans_json':'[]','deob_analysis_complete':None,'deob_iteration_limit':None}
   cases=[(sha,cap/body,{}),(invalid_sha,cap/invalid_body,{}),(weak_sha,cap/weak_body,{'mba_helper':2})]
   with dst:
    for case_sha,case_path,kinds in cases:
