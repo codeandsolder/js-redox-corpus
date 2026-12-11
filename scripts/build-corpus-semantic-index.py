@@ -11,12 +11,11 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT, REPO_ROOT
+from corpus_env import CORPUS_ROOT, REPO_ROOT
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
 DEFAULT_CANDIDATES = DEFAULT_CORPUS / "preclass/candidates"
-DEFAULT_SUS = JS_REDOX_ROOT / ".cargo-target-nodebug/release/sus-scan"
 from analysis_contract import (SEMANTIC_CONTRACT, PREVIOUS_SEMANTIC_CONTRACT,
                                UNAFFECTED_SCANNER_ROW, register_scanner_migration_proof)
 
@@ -205,7 +204,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", type=Path, default=DEFAULT_DB)
     parser.add_argument("--candidate-dir", type=Path, default=DEFAULT_CANDIDATES)
-    parser.add_argument("--sus-scan", type=Path, default=DEFAULT_SUS)
+    parser.add_argument("--sus-scan", type=Path, required=True)
     parser.add_argument("--chunk-size", type=int, default=256)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--limit", type=int, default=0)
@@ -218,6 +217,7 @@ def main() -> None:
         raise SystemExit("--jobs must be >= 1")
     if args.nice:
         os.nice(args.nice)
+    args.sus_scan = args.sus_scan.expanduser().resolve()
     if not args.sus_scan.is_file():
         raise SystemExit(f"missing sus-scan binary: {args.sus_scan}")
 

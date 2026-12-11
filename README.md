@@ -24,7 +24,15 @@ export JS_REDOX_ROOT=~/projects/js-redox
 export JS_REDOX_CORPUS_ROOT=~/projects/js-redox-corpus/work/scum-corpus-20261007
 ```
 
-The analyzer binaries are expected under js-redox `.cargo-target-nodebug/release/` unless explicitly overridden on the command line.
+Analyzer binaries must be supplied explicitly via `--sus-scan` and, for fresh deobfuscation, `--deobfuscate-safe`. Use a release build from the current engine checkout. For repeated native execution, build an explicit managed destination bundle in a new directory:
+
+```bash
+cd ~/projects/js-redox
+cargo --destination-artifacts "$HOME/build/js-redox-corpus-tools" build --locked --release -p jsvm-lift --bin sus-scan --bin deobfuscate-safe
+sccache --cargo-destination-list "$HOME/build/js-redox-corpus-tools"
+```
+
+Pass the absolute executable paths printed by the listing to the corpus commands. The corpus worker invokes those executables directly for each input; it does not rebuild or start Cargo per input. Keep the bundle unchanged throughout the run, then remove it when finished. Retained-output rescans only require `--sus-scan`; zero-residual review requires `--deobfuscate-safe` unless using `--dry-run`.
 
 ## Provenance
 
@@ -55,4 +63,4 @@ Fatal parser inputs are tracked separately from analyzable residual work:
 
 ### Regrade retained outputs without repeating deobfuscation
 
-Use `uv run --no-project python scripts/update-corpus-progress.py --candidate contract-rescan --scan-retained-outputs` with the current scanner to fill missing current-contract grades from exact retained output bytes. Successful prior deobfuscation is rescanned as `.js`; a prior refusal uses the original input's extension. Output digest and size are checked against the prior record. A distinct inherited-rescan pipeline records the previous contract, pipeline, observation time, and scanner binary SHA-256; it never counts as fresh deobfuscation. Existing current grades are not replaced, and unavailable or mismatched outputs are not substituted with original input bytes.
+Use `uv run --no-project python scripts/update-corpus-progress.py --candidate contract-rescan --scan-retained-outputs --sus-scan /path/to/sus-scan` with the current scanner to fill missing current-contract grades from exact retained output bytes. Successful prior deobfuscation is rescanned as `.js`; a prior refusal uses the original input's extension. Output digest and size are checked against the prior record. A distinct inherited-rescan pipeline records the previous contract, pipeline, observation time, and scanner binary SHA-256; it never counts as fresh deobfuscation. Existing current grades are not replaced, and unavailable or mismatched outputs are not substituted with original input bytes.

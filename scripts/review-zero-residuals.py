@@ -12,14 +12,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT
+from corpus_env import CORPUS_ROOT
 from analysis_contract import ANALYSIS_CONTRACT
 from deob_contract import run_deob
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
 DEFAULT_CANDIDATES = DEFAULT_CORPUS / "preclass/candidates"
-DEFAULT_DEOB = JS_REDOX_ROOT / ".cargo-target-nodebug/release/deobfuscate-safe"
 DEFAULT_STDIO = Path("/home/jan/projects/inference-redox/target/debug/inference-redox-stdio")
 REVIEW_CONTRACT = "js-zero-llm-review/v2"
 ALLOWED_CATEGORIES = frozenset({
@@ -352,7 +351,7 @@ def main() -> None:
     parser.add_argument("--database", type=Path, default=DEFAULT_DB)
     parser.add_argument("--candidate-dir", type=Path, default=DEFAULT_CANDIDATES)
     parser.add_argument("--candidate", default="llm-review-zero")
-    parser.add_argument("--deobfuscate-safe", type=Path, default=DEFAULT_DEOB)
+    parser.add_argument("--deobfuscate-safe", type=Path)
     parser.add_argument("--inference-stdio", type=Path, default=DEFAULT_STDIO)
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--deob-timeout-seconds", type=float, default=180.0)
@@ -370,6 +369,9 @@ def main() -> None:
     if args.dry_run:
         print(json.dumps({"review_contract": REVIEW_CONTRACT, "candidate": args.candidate, "count": len(paths), "free_only": True}, indent=2))
         return
+    if args.deobfuscate_safe is None:
+        parser.error("--deobfuscate-safe is required unless --dry-run is selected")
+    args.deobfuscate_safe = args.deobfuscate_safe.expanduser().resolve()
     for required in (args.deobfuscate_safe, args.inference_stdio, args.env_file):
         if not required.is_file():
             raise SystemExit(f"missing required file: {required}")

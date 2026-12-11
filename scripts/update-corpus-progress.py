@@ -11,7 +11,6 @@ from analysis_contract import (ANALYSIS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT,
 from deob_contract import DEFAULT_MAX_ITERATIONS, DEOB_REFUSAL_PREFIX, classify_deob_failure, run_deob, sha256_file
 ROOT=REPO_ROOT
 DEFAULT_CORPUS=CORPUS_ROOT; DEFAULT_DB=DEFAULT_CORPUS/'preclass/corpus.sqlite'; DEFAULT_CANDIDATES=DEFAULT_CORPUS/'preclass/candidates'
-DEFAULT_DEOB=JS_REDOX_ROOT/'.cargo-target-nodebug/release/deobfuscate-safe'; DEFAULT_SUS=JS_REDOX_ROOT/'.cargo-target-nodebug/release/sus-scan'
 POST_CANDIDATE_NAMES=('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan','deob-unfinished')
 def utc_now(): return dt.datetime.now(dt.UTC).isoformat(timespec='microseconds')
 def ensure_schema(db):
@@ -220,14 +219,17 @@ def write_row(db,row):
 def refresh_candidate_lists(db,directory):
  spec=importlib.util.spec_from_file_location('catalog_builder',ROOT/'scripts/build-corpus-catalog.py'); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module.emit_candidates(db,directory,POST_CANDIDATE_NAMES,progress_contract=ANALYSIS_CONTRACT)
 def main():
- ap=argparse.ArgumentParser(); ap.add_argument('--database',type=Path,default=DEFAULT_DB); ap.add_argument('--candidate-dir',type=Path,default=DEFAULT_CANDIDATES); src=ap.add_mutually_exclusive_group(); src.add_argument('--candidate',default='quick-focus'); src.add_argument('--paths-file',type=Path); ap.add_argument('--deobfuscate-safe',type=Path,default=DEFAULT_DEOB); ap.add_argument('--sus-scan',type=Path,default=DEFAULT_SUS); ap.add_argument('--pipeline-id'); ap.add_argument('--scan-retained-outputs',action='store_true',help='Regrade exact retained previous-contract outputs without rerunning deobfuscation'); ap.add_argument('--force',action='store_true'); ap.add_argument('--skip-candidate-refresh',action='store_true'); ap.add_argument('--jobs',type=int,default=1); ap.add_argument('--deob-timeout-seconds',type=float,default=60.0); ap.add_argument('--limit',type=int,default=0); ap.add_argument('--max-iterations',type=int,default=DEFAULT_MAX_ITERATIONS); ap.add_argument('--nice',type=int,default=10); args=ap.parse_args()
+ ap=argparse.ArgumentParser(); ap.add_argument('--database',type=Path,default=DEFAULT_DB); ap.add_argument('--candidate-dir',type=Path,default=DEFAULT_CANDIDATES); src=ap.add_mutually_exclusive_group(); src.add_argument('--candidate',default='quick-focus'); src.add_argument('--paths-file',type=Path); ap.add_argument('--deobfuscate-safe',type=Path); ap.add_argument('--sus-scan',type=Path,required=True); ap.add_argument('--pipeline-id'); ap.add_argument('--scan-retained-outputs',action='store_true',help='Regrade exact retained previous-contract outputs without rerunning deobfuscation'); ap.add_argument('--force',action='store_true'); ap.add_argument('--skip-candidate-refresh',action='store_true'); ap.add_argument('--jobs',type=int,default=1); ap.add_argument('--deob-timeout-seconds',type=float,default=60.0); ap.add_argument('--limit',type=int,default=0); ap.add_argument('--max-iterations',type=int,default=DEFAULT_MAX_ITERATIONS); ap.add_argument('--nice',type=int,default=10); args=ap.parse_args()
  if args.max_iterations<1: raise SystemExit('--max-iterations must be >= 1')
  if args.jobs<1: raise SystemExit('--jobs must be >= 1')
  if args.deob_timeout_seconds<=0: raise SystemExit('--deob-timeout-seconds must be > 0')
  if args.nice: os.nice(args.nice)
  if args.scan_retained_outputs and (args.force or args.pipeline_id): raise SystemExit('--scan-retained-outputs derives its own provenance and cannot be forced or assigned a pipeline ID')
+ if not args.scan_retained_outputs and args.deobfuscate_safe is None: ap.error('--deobfuscate-safe is required unless --scan-retained-outputs is selected')
+ args.sus_scan=args.sus_scan.expanduser().resolve()
+ if args.deobfuscate_safe is not None: args.deobfuscate_safe=args.deobfuscate_safe.expanduser().resolve()
  for b in ((args.sus_scan,) if args.scan_retained_outputs else (args.deobfuscate_safe,args.sus_scan)):
-  if not b.is_file(): raise SystemExit(f'missing analyzer binary: {b}')
+  if not b.is_file(): ap.error(f'missing analyzer binary: {b}')
  paths=read_paths(args); scanner_sha=sha256_file(args.sus_scan) if args.scan_retained_outputs else None; pipe=f'{INHERITED_PIPELINE_PREFIX}rescan:{scanner_sha}' if scanner_sha else pipeline_id(args.pipeline_id,args.max_iterations,args.deob_timeout_seconds); db=sqlite3.connect(args.database); ensure_schema(db); migrated=migrate_previous_contract(db);
  if migrated: print(f'analysis migrated={migrated} {PREVIOUS_ANALYSIS_CONTRACT}->{ANALYSIS_CONTRACT}',flush=True)
  current_by_path={r[1]:r[0] for r in db.execute('SELECT sha256, representative_path FROM current_body')}
