@@ -148,7 +148,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
    updater.write_row(dst,old); updater.write_row(dst,missing)
   dst.close()
   retained_paths=w/'retained-paths.txt'; retained_paths.write_text(str(cap/body)+'\n'+str(cap/weak_body)+'\n')
-  command=[sys.executable,str(UPDATER),'--database',str(rescan_db),'--candidate-dir',str(cand),'--paths-file',str(retained_paths),'--sus-scan',str(sus_v11),'--deobfuscate-safe',str(w/'missing-deob'),'--scan-retained-outputs','--skip-candidate-refresh','--nice','0']
+  command=[sys.executable,str(UPDATER),'--database',str(rescan_db),'--candidate-dir',str(cand),'--paths-file',str(retained_paths),'--sus-scan',str(sus_v11),'--scan-retained-outputs','--skip-candidate-refresh','--nice','0']
   cp=subprocess.run(command,check=True,text=True,capture_output=True)
   report=json.loads(cp.stdout[cp.stdout.index('{'):]); assert report['recorded']==1 and report['skipped_unavailable']==1,report
   assert report['latest_inherited']==1 and report['latest_rescanned']==1 and report['latest_fresh']==0,report
@@ -182,6 +182,11 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   paths=w/'paths.txt'; paths.write_text(str(cap/body)+'\n')
   invalid_paths=w/'invalid-paths.txt'; invalid_paths.write_text(str(cap/invalid_body)+'\n')
   weak_paths=w/'weak-paths.txt'; weak_paths.write_text(str(cap/weak_body)+'\n')
+  # Fresh runs must name their analyzers; missing inputs cannot silently select stale binaries.
+  for tool, extra, expected in [(SEMANTIC, [], '--sus-scan'), (SAMPLER, [], '--sus-scan'), (UPDATER, ['--sus-scan',str(sus_v11)], '--deobfuscate-safe')]:
+   cp=subprocess.run([sys.executable,str(tool),'--database',str(w/'must-not-create.sqlite'),*extra],text=True,capture_output=True)
+   assert cp.returncode==2 and expected in cp.stderr,(tool,cp.stderr)
+   assert not (w/'must-not-create.sqlite').exists()
   # Operational failures and mismatched proof artifacts cannot become grades.
   for label, script in [
    ('exit', '#!/bin/sh\nexit 2\n'),

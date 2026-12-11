@@ -9,12 +9,11 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT
+from corpus_env import CORPUS_ROOT
 from analysis_contract import SEMANTIC_CONTRACT
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
-DEFAULT_SUS = JS_REDOX_ROOT / ".cargo-target-nodebug/debug/sus-scan"
 INTERESTING_FEATURES = (
     "dynamic_code_shape",
     "flattening_shape",
@@ -105,10 +104,13 @@ def scan(binary: Path, row: dict) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--sus-scan", type=Path, default=DEFAULT_SUS)
+    parser.add_argument("--sus-scan", type=Path, required=True)
     parser.add_argument("--sample-per-stratum", type=int, default=20)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    args.sus_scan = args.sus_scan.expanduser().resolve()
+    if not args.sus_scan.is_file():
+        parser.error(f"missing sus-scan binary: {args.sus_scan}")
 
     db = sqlite3.connect(args.database)
     rows = select_rows(db, args.sample_per_stratum)
