@@ -17,11 +17,11 @@ By default the tools expect sibling checkouts:
 ~/projects/js-redox-corpus/
 ```
 
-Override the engine checkout with `JS_REDOX_ROOT` and the corpus data root with `JS_REDOX_CORPUS_ROOT`.
+The default corpus data root is `js-redox/work/scum-corpus-20261007` in the sibling engine checkout, matching the existing capture catalog and its absolute source paths. Override the engine checkout with `JS_REDOX_ROOT` and the corpus data root with `JS_REDOX_CORPUS_ROOT`.
 
 ```bash
 export JS_REDOX_ROOT=~/projects/js-redox
-export JS_REDOX_CORPUS_ROOT=~/projects/js-redox-corpus/work/scum-corpus-20261007
+export JS_REDOX_CORPUS_ROOT=~/projects/js-redox/work/scum-corpus-20261007
 ```
 
 Analyzer binaries must be supplied explicitly via `--sus-scan` and, for fresh deobfuscation, `--deobfuscate-safe`. Use a release build from the current engine checkout. For repeated native execution, build an explicit managed destination bundle in a new directory:
