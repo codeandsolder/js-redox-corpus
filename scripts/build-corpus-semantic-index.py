@@ -18,7 +18,7 @@ DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
 DEFAULT_CANDIDATES = DEFAULT_CORPUS / "preclass/candidates"
 DEFAULT_SUS = JS_REDOX_ROOT / ".cargo-target-nodebug/release/sus-scan"
 from analysis_contract import (SEMANTIC_CONTRACT, PREVIOUS_SEMANTIC_CONTRACT,
-                               UNAFFECTED_SCANNER_ROW, register_selector_migration_proof)
+                               UNAFFECTED_SCANNER_ROW, register_scanner_migration_proof)
 
 SEMANTIC_CANDIDATE_NAMES = (
     "semantic-actionable",
@@ -78,8 +78,8 @@ def ensure_schema(db: sqlite3.Connection) -> None:
 
 
 def migrate_previous_contract(db: sqlite3.Connection) -> int:
-    """Carry forward rows with an exact UTF-8 exclusion certificate."""
-    register_selector_migration_proof(db)
+    """Carry forward rows with an complete unaffected evidence and exact UTF-8 identity."""
+    register_scanner_migration_proof(db)
     before = db.total_changes
     with db:
         db.execute(
@@ -107,7 +107,7 @@ def migrate_previous_contract(db: sqlite3.Connection) -> int:
                 SELECT 1 FROM body_semantic_scan fresh
                 WHERE fresh.sha256=old.sha256 AND fresh.scan_contract=?
               )
-              AND selector_scan_unchanged(
+              AND scanner_input_unchanged(
                 (SELECT c.representative_path FROM current_body c WHERE c.sha256=old.sha256),
                 old.sha256
               )=1
