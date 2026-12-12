@@ -64,3 +64,21 @@ Fatal parser inputs are tracked separately from analyzable residual work:
 ### Regrade retained outputs without repeating deobfuscation
 
 Use `uv run --no-project python scripts/update-corpus-progress.py --candidate contract-rescan --scan-retained-outputs --sus-scan /path/to/sus-scan` with the current scanner to fill missing current-contract grades from exact retained output bytes. Successful prior deobfuscation is rescanned as `.js`; a prior refusal uses the original input's extension. Output digest and size are checked against the prior record. A distinct inherited-rescan pipeline records the previous contract, pipeline, observation time, and scanner binary SHA-256; it never counts as fresh deobfuscation. Existing current grades are not replaced, and unavailable or mismatched outputs are not substituted with original input bytes.
+
+
+### Measure one pinned fresh pipeline
+
+Use the exact pipeline ID emitted by the grader (optionally with a pinned
+SHA-256 / byte-count / path TSV population). This excludes other fresh runs
+and inherited rows, distinguishes detector-zero from completed analysis, and
+emits separate missing, invalid, unqualified and qualified residual frontiers:
+
+```bash
+uv run --no-project python scripts/report-corpus-pipeline.py \
+  --pipeline-id "$pipeline" --manifest /path/to/manifest.tsv \
+  --frontier-dir /path/to/frontier
+```
+
+An optional `--baseline-contract` and `--baseline-pipeline` pair measures
+transitions from that exact prior clustered population. Different scanner
+contracts may change detector classifications independently of deobfuscation.
