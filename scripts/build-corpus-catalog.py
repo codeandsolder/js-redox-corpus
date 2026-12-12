@@ -775,6 +775,7 @@ def open_database(path: Path) -> sqlite3.Connection:
     analysis_additions = {
         "deob_analysis_complete": "INTEGER CHECK(deob_analysis_complete IN (0,1))",
         "deob_iteration_limit": "INTEGER",
+        "deob_completion": "TEXT",
         "parser_fatal_error": "INTEGER NOT NULL DEFAULT 0",
         "analysis_complete": "INTEGER NOT NULL DEFAULT 1",
         "parse_recovery": "TEXT",
