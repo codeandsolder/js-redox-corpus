@@ -14,7 +14,7 @@ from pathlib import Path
 
 from corpus_env import CORPUS_ROOT
 from analysis_contract import ANALYSIS_CONTRACT
-from deob_contract import run_deob
+from deob_contract import completion_status, run_deob
 
 DEFAULT_CORPUS = CORPUS_ROOT
 DEFAULT_DB = DEFAULT_CORPUS / "preclass/corpus.sqlite"
@@ -393,7 +393,7 @@ def main() -> None:
                     )
                     if status != "ok":
                         raise RuntimeError(error)
-                    if not proof["analysis_complete"] or proof["output_sha256"] != expected_sha:
+                    if completion_status(proof) != "fixed_point" or proof["output_sha256"] != expected_sha:
                         raise RuntimeError("reproduced output differs from completed deterministic grade")
                 except (RuntimeError, ValueError, OSError) as exc:
                     counts["errors"] += 1

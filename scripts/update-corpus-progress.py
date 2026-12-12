@@ -8,7 +8,7 @@ from corpus_env import CORPUS_ROOT, JS_REDOX_ROOT, REPO_ROOT
 from analysis_contract import (ANALYSIS_CONTRACT, PREVIOUS_ANALYSIS_CONTRACT,
                                SEMANTIC_CONTRACT as SUS_CONTRACT, UNAFFECTED_SCANNER_ROW,
                                register_scanner_migration_proof)
-from deob_contract import DEFAULT_MAX_ITERATIONS, DEOB_REFUSAL_PREFIX, classify_deob_failure, run_deob, sha256_file
+from deob_contract import DEFAULT_MAX_ITERATIONS, DEOB_REFUSAL_PREFIX, classify_deob_failure, completion_status, run_deob, sha256_file
 ROOT=REPO_ROOT
 DEFAULT_CORPUS=CORPUS_ROOT; DEFAULT_DB=DEFAULT_CORPUS/'preclass/corpus.sqlite'; DEFAULT_CANDIDATES=DEFAULT_CORPUS/'preclass/candidates'
 POST_CANDIDATE_NAMES=('known-invalid','known-residual','known-weak-signals','known-zero','untested-interesting','quick-focus','regressed-from-best','llm-review-zero','contract-rescan','deob-unfinished')
@@ -33,7 +33,7 @@ def ensure_schema(db):
  CREATE VIEW body_analysis_latest AS SELECT * FROM (SELECT r.*,ROW_NUMBER() OVER(PARTITION BY sha256,analysis_contract ORDER BY observed_at DESC,pipeline_id DESC) AS _rank FROM body_analysis_run r) WHERE _rank=1;
  """)
  columns={r[1] for r in db.execute('PRAGMA table_info(body_analysis_run)')}
- additions={'parser_fatal_error':'INTEGER NOT NULL DEFAULT 0','analysis_complete':'INTEGER NOT NULL DEFAULT 1','parse_recovery':'TEXT','opaque_parse_spans_json':"TEXT NOT NULL DEFAULT '[]'",'deob_status':"TEXT NOT NULL DEFAULT 'unknown'",'deob_refusal_reason':'TEXT','deob_analysis_complete':'INTEGER CHECK(deob_analysis_complete IN (0,1))','deob_iteration_limit':'INTEGER'}
+ additions={'parser_fatal_error':'INTEGER NOT NULL DEFAULT 0','analysis_complete':'INTEGER NOT NULL DEFAULT 1','parse_recovery':'TEXT','opaque_parse_spans_json':"TEXT NOT NULL DEFAULT '[]'",'deob_status':"TEXT NOT NULL DEFAULT 'unknown'",'deob_refusal_reason':'TEXT','deob_analysis_complete':'INTEGER CHECK(deob_analysis_complete IN (0,1))','deob_iteration_limit':'INTEGER','deob_completion':'TEXT'}
  for name,declaration in additions.items():
   if name not in columns: db.execute(f'ALTER TABLE body_analysis_run ADD COLUMN {name} {declaration}')
  prefix=DEOB_REFUSAL_PREFIX
@@ -84,12 +84,12 @@ def migrate_previous_contract(db):
    deob_changed,deob_iterations,transform_total,transforms_json,deob_error,diagnostics,fatal_error,
    raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,
    actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,
-   parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json,deob_status,deob_refusal_reason,deob_analysis_complete,deob_iteration_limit)
+   parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json,deob_status,deob_refusal_reason,deob_analysis_complete,deob_iteration_limit,deob_completion)
   SELECT sha256,?, ? || ':' || pipeline_id || ':' || observed_at,observed_at,input_path,output_sha256,output_bytes,
    deob_changed,deob_iterations,transform_total,transforms_json,deob_error,diagnostics,fatal_error,
    raw_signal_count,raw_cluster_count,raw_top_score,raw_signal_kinds_json,actionable_signal_count,
    actionable_cluster_count,actionable_top_score,actionable_signal_kinds_json,
-   parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json,deob_status,deob_refusal_reason,deob_analysis_complete,deob_iteration_limit
+   parser_fatal_error,analysis_complete,parse_recovery,opaque_parse_spans_json,deob_status,deob_refusal_reason,deob_analysis_complete,deob_iteration_limit,deob_completion
   FROM (
    SELECT r.*,ROW_NUMBER() OVER(
     PARTITION BY sha256 ORDER BY observed_at DESC,pipeline_id DESC
@@ -98,7 +98,7 @@ def migrate_previous_contract(db):
    WHERE analysis_contract=?
   ) previous
   WHERE _rank=1 AND fatal_error=0
-   AND deob_status IN ('ok','refused')
+   AND deob_status IN ('ok','refused','preserved')
    AND parser_fatal_error=0
    AND analysis_complete!=0
    AND {UNAFFECTED_SCANNER_ROW}
@@ -158,12 +158,13 @@ def analyze_one(path,deob,sus,contract,pipeline,deob_timeout,max_iterations):
   deob_report,deob_status,deob_refusal_reason,deob_error=run_deob(deob,path,output,report_path,deob_timeout,max_iterations)
   scan_path=output if deob_status=='ok' else path
   transforms=dict((deob_report or {}).get('transforms') or {})
-  return {'sha256':input_sha,'analysis_contract':contract,'pipeline_id':pipeline,'observed_at':utc_now(),'input_path':str(path),'output_sha256':(deob_report or {}).get('output_sha256') or input_sha,'output_bytes':scan_path.stat().st_size,'deob_changed':int(bool((deob_report or {}).get('changed'))),'deob_iterations':(deob_report or {}).get('iterations'),'transform_total':sum(int(v) for v in transforms.values()),'transforms_json':json.dumps(transforms,sort_keys=True,separators=(',',':')),'deob_error':deob_error,'deob_status':deob_status,'deob_refusal_reason':deob_refusal_reason,'deob_analysis_complete':int(deob_report['analysis_complete']) if deob_report is not None else None,'deob_iteration_limit':max_iterations,**scan_fields(sus,scan_path)}
+  completion=completion_status(deob_report) if deob_report is not None else None
+  return {'sha256':input_sha,'analysis_contract':contract,'pipeline_id':pipeline,'observed_at':utc_now(),'input_path':str(path),'output_sha256':(deob_report or {}).get('output_sha256') or input_sha,'output_bytes':scan_path.stat().st_size,'deob_changed':int(bool((deob_report or {}).get('changed'))),'deob_iterations':(deob_report or {}).get('iterations'),'transform_total':sum(int(v) for v in transforms.values()),'transforms_json':json.dumps(transforms,sort_keys=True,separators=(',',':')),'deob_error':deob_error,'deob_status':deob_status,'deob_refusal_reason':deob_refusal_reason,'deob_analysis_complete':int(completion=='fixed_point') if completion is not None else None,'deob_iteration_limit':max_iterations,'deob_completion':completion,**scan_fields(sus,scan_path)}
 def regrade_one(previous, retained_path, sus, scanner_sha):
  """Scan exact retained output bytes, retaining rather than rerunning deob evidence."""
  expected=previous['output_sha256']
- if previous['deob_status']=='refused' and expected!=previous['sha256']:
-  raise RuntimeError('refused deobfuscation cannot have a distinct output hash')
+ if previous['deob_status'] in ('refused','preserved') and expected!=previous['sha256']:
+  raise RuntimeError('unmodified deobfuscation cannot have a distinct output hash')
  # The original successful pipeline scans a temporary .js; refusals scan
  # the input path. Preserve the same extension-based parser mode.
  suffix='.js' if previous['deob_status']=='ok' else Path(previous['input_path']).suffix
@@ -204,17 +205,17 @@ def retained_regrade_jobs(db,paths,current_by_path):
    continue
   previous=dict(zip((column[0] for column in cursor.description),record))
   retained=by_hash.get(previous['output_sha256'])
-  if previous['deob_status'] not in ('ok','refused') or retained is None or not Path(retained).is_file():
+  if previous['deob_status'] not in ('ok','refused','preserved') or retained is None or not Path(retained).is_file():
    skipped['unavailable']+=1
    continue
   jobs.append((path,previous,Path(retained)))
  return jobs,skipped
 
 def write_row(db,row):
- keys=('sha256','analysis_contract','pipeline_id','observed_at','input_path','output_sha256','output_bytes','deob_changed','deob_iterations','transform_total','transforms_json','deob_error','diagnostics','fatal_error','raw_signal_count','raw_cluster_count','raw_top_score','raw_signal_kinds_json','actionable_signal_count','actionable_cluster_count','actionable_top_score','actionable_signal_kinds_json','parser_fatal_error','analysis_complete','parse_recovery','opaque_parse_spans_json','deob_status','deob_refusal_reason','deob_analysis_complete','deob_iteration_limit')
+ keys=('sha256','analysis_contract','pipeline_id','observed_at','input_path','output_sha256','output_bytes','deob_changed','deob_iterations','transform_total','transforms_json','deob_error','diagnostics','fatal_error','raw_signal_count','raw_cluster_count','raw_top_score','raw_signal_kinds_json','actionable_signal_count','actionable_cluster_count','actionable_top_score','actionable_signal_kinds_json','parser_fatal_error','analysis_complete','parse_recovery','opaque_parse_spans_json','deob_status','deob_refusal_reason','deob_analysis_complete','deob_iteration_limit','deob_completion')
  columns=','.join(keys); placeholders=','.join('?' for _ in keys)
  updates=','.join(f'{k}=excluded.{k}' for k in keys if k not in ('sha256','analysis_contract','pipeline_id'))
- db.execute(f"INSERT INTO body_analysis_run({columns}) VALUES({placeholders}) ON CONFLICT(sha256,analysis_contract,pipeline_id) DO UPDATE SET {updates}",tuple(row[k] for k in keys))
+ db.execute(f"INSERT INTO body_analysis_run({columns}) VALUES({placeholders}) ON CONFLICT(sha256,analysis_contract,pipeline_id) DO UPDATE SET {updates}",tuple(row.get(k) if k == "deob_completion" else row[k] for k in keys))
 
 def refresh_candidate_lists(db,directory):
  spec=importlib.util.spec_from_file_location('catalog_builder',ROOT/'scripts/build-corpus-catalog.py'); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module.emit_candidates(db,directory,POST_CANDIDATE_NAMES,progress_contract=ANALYSIS_CONTRACT)

@@ -19,7 +19,7 @@ def main():
   deob=w/'deob'; deob.write_text("""#!/usr/bin/env python3
 import hashlib,json,shutil,sys
 from pathlib import Path
-assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); shutil.copyfile(inp,out); raw=inp.read_bytes(); sha=hashlib.sha256(raw).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v3','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':sha,'changed':True,'iterations':2,'analysis_complete':True,'transforms':{'constant_fold':3}}))
+assert sys.argv[1]=="source"; a=sys.argv[2:]; inp=Path(a[0]); out=Path(a[1]); report=Path(a[a.index('--report')+1]); raw=inp.read_bytes(); out.write_bytes(raw+b" "); sha=hashlib.sha256(raw).hexdigest(); out_sha=hashlib.sha256(out.read_bytes()).hexdigest(); report.write_text(json.dumps({'schema':'js-safe-deobfuscate/v4','source_mode':'auto','safe_static_only':True,'presentation_formatted':False,'runtime_semantics_preserved_by_design':True,'input_sha256':sha,'output_sha256':out_sha,'analysis_source_sha256':out_sha,'changed':True,'iterations':2,'analysis':{'status':'validated','completion':{'status':'fixed_point'}},'transforms':{'constant_fold':3}}))
 """); deob.chmod(0o755)
   sus=w/'sus'; sus.write_text("""#!/usr/bin/env python3
 import json,sys
@@ -191,8 +191,8 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   for label, script in [
    ('exit', '#!/bin/sh\nexit 2\n'),
    ('missing', '#!/bin/sh\nexit 0\n'),
-   ('hash', deob.read_text().replace("'output_sha256':sha", "'output_sha256':'invalid'")),
-   ('missing-completeness',deob.read_text().replace("'analysis_complete':True,","")),
+   ('hash', deob.read_text().replace("'output_sha256':out_sha", "'output_sha256':'invalid'")),
+   ('missing-completeness',deob.read_text().replace(",'completion':{'status':'fixed_point'}","")),
    ('guarantee', deob.read_text().replace("'presentation_formatted':False", "'presentation_formatted':True")),
   ]:
    broken=w/f'deob-{label}'; broken.write_text(script); broken.chmod(0o755)
@@ -213,7 +213,7 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   assert (cand/'known-invalid.txt').read_text().strip()==str(cap/invalid_body)
   assert (cand/'known-weak-signals.txt').read_text().strip()==str(cap/weak_body)
   assert report['deob_analysis_complete']=={'complete':1,'incomplete':0,'unknown_or_not_run':0},report
-  partial=w/'deob-partial';partial.write_text(deob.read_text().replace("'analysis_complete':True","'analysis_complete':False"));partial.chmod(0o755)
+  partial=w/'deob-partial';partial.write_text(deob.read_text().replace("'status':'fixed_point'","'status':'iteration_limit'"));partial.chmod(0o755)
   incomplete_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(partial),'--sus-scan',str(sus_v11),'--pipeline-id','test-incomplete','--max-iterations','2','--nice','0'],check=True,text=True,capture_output=True)
   incomplete=json.loads(incomplete_cp.stdout)
   assert incomplete['deob_analysis_complete']=={'complete':2,'incomplete':1,'unknown_or_not_run':0},incomplete
@@ -221,6 +221,16 @@ path=sys.argv[-1]; text=open(path,errors='replace').read(); fatal='INVALID_SENTI
   with sqlite3.connect(db) as con:
    assert con.execute("SELECT analysis_complete,deob_analysis_complete,deob_iteration_limit FROM body_analysis_latest WHERE sha256=?",(sha,)).fetchone()==(1,0,2)
   assert (cand/'known-residual.txt').read_text().strip()==str(cap/body); assert (cand/'quick-focus.txt').read_text().strip()==str(cap/body)
+  # A preserved source is not a validated fixed point, even when scanning succeeds.
+  preserved=w/'deob-preserved'; preserved.write_text(deob.read_text().replace('out.write_bytes(raw+b" ")','out.write_bytes(raw)').replace("'changed':True,'iterations':2,'analysis':{'status':'validated','completion':{'status':'fixed_point'}},'transforms':{'constant_fold':3}","'changed':False,'iterations':0,'analysis':{'status':'preserved','reason':'browser-legacy-call-assignment'},'transforms':{}")); preserved.chmod(0o755)
+  preserved_cp=subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(preserved),'--sus-scan',str(sus_v11),'--pipeline-id','test-preserved','--nice','0'],check=True,text=True,capture_output=True)
+  with sqlite3.connect(db) as con:
+   assert con.execute("SELECT deob_status,deob_refusal_reason,deob_analysis_complete,deob_completion,output_sha256 FROM body_analysis_latest WHERE sha256=?",(sha,)).fetchone()==('preserved','browser-legacy-call-assignment',0,'preserved',sha)
+  assert (cand/'deob-unfinished.txt').read_text().strip()==str(cap/body)
+  cycle=w/'deob-cycle'; cycle.write_text(deob.read_text().replace("'completion':{'status':'fixed_point'}","'completion':{'status':'cycle','cycle':{'first_seen_iteration':0,'repeated_at_iteration':2,'period':2,'source_sha256':out_sha}}")); cycle.chmod(0o755)
+  subprocess.run([sys.executable,str(UPDATER),'--database',str(db),'--candidate-dir',str(cand),'--paths-file',str(paths),'--deobfuscate-safe',str(cycle),'--sus-scan',str(sus_v11),'--pipeline-id','test-cycle','--nice','0'],check=True,text=True,capture_output=True)
+  with sqlite3.connect(db) as con:
+   assert con.execute("SELECT deob_status,deob_analysis_complete,deob_completion FROM body_analysis_latest WHERE sha256=?",(sha,)).fetchone()==('ok',0,'cycle')
   sample=subprocess.run([sys.executable,str(SAMPLER),'--database',str(db),'--sus-scan',str(sus_v11),'--sample-per-stratum','1'],check=True,text=True,capture_output=True); sampled=json.loads(sample.stdout); assert sampled['schema']=='js-redox-corpus-classifier-sample/v2',sampled
   print('PASS: corpus progress records post-deob semantic residuals and refreshes focus candidates')
 if __name__=='__main__': main()
